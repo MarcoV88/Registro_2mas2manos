@@ -2,9 +2,21 @@ const GOOGLE_DRIVE_URL = 'https://script.google.com/macros/s/AKfycbx-eYAcCOnkS6T
 
 document.addEventListener('DOMContentLoaded', async () => {
   const LOCAL_BACKUP_KEY = '2mas2manos_cache_local';
+  const SECRET_KEY_STORAGE = '2mas2manos_pin_acceso';
+
+  // Pedir contraseña la primera vez (no queda escrita en GitHub)
+  let accessKey = localStorage.getItem(SECRET_KEY_STORAGE);
+  if (!accessKey) {
+    accessKey = prompt('🔒 Introduce la clave de acceso de la clínica 2 MAS 2 MANOS:');
+    if (accessKey) {
+      localStorage.setItem(SECRET_KEY_STORAGE, accessKey.trim());
+    }
+  }
+
   let patients = JSON.parse(localStorage.getItem(LOCAL_BACKUP_KEY)) || [];
   let currentPatientId = null;
   let activeBodyColor = '#dc2626';
+  let bodyMarkers = [];
 
   // Referencias DOM
   const patientListEl = document.getElementById('patient-list');
@@ -39,6 +51,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // ================= UTILIDAD LIENZOS (FIRMA Y CUERPO) =================
   function setupDrawingCanvas(canvasEl, getColorFn, lineWidth = 3) {
+    if (!canvasEl) {
+      return { resize() {}, clear() {}, toDataURL() { return null; }, loadFromDataURL() {} };
+    }
     const ctx = canvasEl.getContext('2d');
     let drawing = false;
     let hasInk = false;
@@ -126,7 +141,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
   }
 
-  const bodyPad = setupDrawingCanvas(document.getElementById('body-canvas'), () => activeBodyColor, 4);
+  const bodyCanvasEl = document.getElementById('body-canvas');
+  const markersLayerEl = document.getElementById('markers-layer');
+  const bodyMapContainerEl = document.getElementById('body-map-container');
+
+  const bodyPad = setupDrawingCanvas(bodyCanvasEl, () => activeBodyColor, 4);
   const signaturePad = setupDrawingCanvas(document.getElementById('signature-pad'), () => '#0f172a', 2.5);
 
   document.querySelectorAll('.marker-btn').forEach((btn) => {
@@ -137,8 +156,50 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  document.getElementById('btn-clear-markers').addEventListener('click', () => bodyPad.clear());
-  document.getElementById('btn-clear-signature').addEventListener('click', () => signaturePad.clear());
+  if (!bodyCanvasEl && bodyMapContainerEl && markersLayerEl) {
+    bodyMapContainerEl.addEventListener('click', (e) => {
+      if (e.target.classList.contains('body-marker')) {
+        bodyMarkers.splice(Number(e.target.dataset.index), 1);
+        renderBodyMarkers();
+        return;
+      }
+      const rect = bodyMapContainerEl.getBoundingClientRect();
+      bodyMarkers.push({
+        x: ((e.clientX - rect.left) / rect.width) * 100,
+        y: ((e.clientY - rect.top) / rect.height) * 100,
+        color: activeBodyColor
+      });
+      renderBodyMarkers();
+    });
+  }
+
+  function renderBodyMarkers() {
+    if (!markersLayerEl) return;
+    markersLayerEl.innerHTML = '';
+    bodyMarkers.forEach((m, index) => {
+      const dot = document.createElement('div');
+      dot.className = 'body-marker';
+      dot.style.left = `${m.x}%`;
+      dot.style.top = `${m.y}%`;
+      dot.style.backgroundColor = m.color;
+      dot.dataset.index = index;
+      markersLayerEl.appendChild(dot);
+    });
+  }
+
+  const btnClearMarkers = document.getElementById('btn-clear-markers');
+  if (btnClearMarkers) {
+    btnClearMarkers.addEventListener('click', () => {
+      bodyPad.clear();
+      bodyMarkers = [];
+      renderBodyMarkers();
+    });
+  }
+
+  const btnClearSignature = document.getElementById('btn-clear-signature');
+  if (btnClearSignature) {
+    btnClearSignature.addEventListener('click', () => signaturePad.clear());
+  }
 
   // ================= PESTAÑAS =================
   const tabBtns = document.querySelectorAll('.tab-btn');
@@ -149,7 +210,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       tabBtns.forEach((b) => b.classList.remove('active'));
       tabPanels.forEach((p) => p.classList.remove('active'));
       btn.classList.add('active');
-      document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+      const targetPanel = document.getElementById(`tab-${btn.dataset.tab}`);
+      if (targetPanel) targetPanel.classList.add('active');
 
       requestAnimationFrame(() => {
         if (btn.dataset.tab === 'cara1') bodyPad.resize();
@@ -163,20 +225,29 @@ document.addEventListener('DOMContentLoaded', async () => {
     signaturePad.resize();
   });
 
-  fieldNombre.addEventListener('input', () => {
-    if (!fieldLopdNombre.dataset.edited) fieldLopdNombre.value = fieldNombre.value;
-  });
-  fieldLopdNombre.addEventListener('input', () => {
-    fieldLopdNombre.dataset.edited = 'true';
-  });
+  if (fieldNombre && fieldLopdNombre) {
+    fieldNombre.addEventListener('input', () => {
+      if (!fieldLopdNombre.dataset.edited) fieldLopdNombre.value = fieldNombre.value;
+    });
+    fieldLopdNombre.addEventListener('input', () => {
+      fieldLopdNombre.dataset.edited = 'true';
+    });
+  }
 
   // ================= SINCRONIZACIÓN CON GOOGLE DRIVE =================
   async function loadFromDrive() {
     renderPatientList(searchInput.value);
     saveStatus.textContent = 'Sincronizando Drive...';
     try {
-      const response = await fetch(GOOGLE_DRIVE_URL);
+      const response = await fetch(`${GOOGLE_DRIVE_URL}?key=${encodeURIComponent(accessKey || '')}`);
       const drivePatients = await response.json();
+      
+      if (drivePatients && drivePatients.status === 'error') {
+        localStorage.removeItem(SECRET_KEY_STORAGE);
+        saveStatus.textContent = '🔒 Clave incorrecta (recarga)';
+        return;
+      }
+
       if (Array.isArray(drivePatients)) {
         patients = drivePatients.reverse();
         localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
@@ -211,6 +282,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     form.reset();
     delete fieldLopdNombre.dataset.edited;
     bodyPad.clear();
+    bodyMarkers = [];
+    renderBodyMarkers();
     signaturePad.clear();
     setDefaultDates();
     saveStatus.textContent = 'Ficha nueva';
@@ -254,6 +327,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       contraOtroTexto: fieldContraOtroTexto.value,
       observaciones: fieldObservaciones.value,
       bodyDrawingData: bodyPad.toDataURL(),
+      bodyMarkers: bodyMarkers,
       lopdComunicaciones: lopdRadio ? lopdRadio.value : '',
       lopdNombre: fieldLopdNombre.value || nombreVal,
       lopdDni: fieldLopdDni.value,
@@ -265,7 +339,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       updatedAt: new Date().toISOString()
     };
 
-    // 1. Guardar inmediatamente en la copia local de respaldo
     const existingIndex = patients.findIndex((p) => p.id === patientData.id);
     if (existingIndex >= 0) {
       patients[existingIndex] = patientData;
@@ -276,10 +349,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
     renderPatientList(searchInput.value);
 
-    // 2. Enviar a Google Drive mediante formulario estándar (evita bloqueo CORS)
     try {
       const formData = new URLSearchParams();
-      formData.append('payload', JSON.stringify({ action: 'save', patient: patientData }));
+      formData.append('payload', JSON.stringify({ key: accessKey, action: 'save', patient: patientData }));
 
       const res = await fetch(GOOGLE_DRIVE_URL, {
         method: 'POST',
@@ -289,7 +361,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (result.status === 'ok') {
         saveStatus.textContent = '✓ Guardado en Drive';
       } else {
-        saveStatus.textContent = '⚠️ Error en hoja Drive';
+        saveStatus.textContent = '🔒 Error de clave o Drive';
       }
     } catch (err) {
       console.error('Error Drive:', err);
@@ -322,6 +394,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     bodyPad.loadFromDataURL(p.bodyDrawingData || null);
+    bodyMarkers = p.bodyMarkers ? [...p.bodyMarkers] : [];
+    renderBodyMarkers();
 
     document.querySelectorAll('input[name="lopd_comunicaciones"]').forEach((rad) => {
       rad.checked = rad.value === p.lopdComunicaciones;
@@ -354,8 +428,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     try {
       const formData = new URLSearchParams();
-      formData.append('payload', JSON.stringify({ action: 'delete', id: idToDelete }));
-
+      formData.append('payload', JSON.stringify({ key: accessKey, action: 'delete', id: idToDelete }));
       await fetch(GOOGLE_DRIVE_URL, {
         method: 'POST',
         body: formData
@@ -403,7 +476,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // Exportar / Importar copia JSON extra
   document.getElementById('btn-export').addEventListener('click', () => {
     const dataStr = JSON.stringify(patients, null, 2);
     const blob = new Blob([dataStr], { type: 'application/json' });
@@ -429,7 +501,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           newPatientForm();
           for (const p of patients) {
             const formData = new URLSearchParams();
-            formData.append('payload', JSON.stringify({ action: 'save', patient: p }));
+            formData.append('payload', JSON.stringify({ key: accessKey, action: 'save', patient: p }));
             await fetch(GOOGLE_DRIVE_URL, {
               method: 'POST',
               body: formData
@@ -450,7 +522,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('btn-print').addEventListener('click', () => window.print());
   searchInput.addEventListener('input', (e) => renderPatientList(e.target.value));
 
-  // Arrancar: preparar formulario y cargar pacientes desde Drive
   newPatientForm();
   await loadFromDrive();
 });
