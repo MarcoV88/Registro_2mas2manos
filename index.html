@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>2 MAS 2 MANOS - Registro de Pacientes y LOPD</title>
+    <link rel="stylesheet" href="styles.css" />
+</head>
+
+<body>
+
+    <div class="app-container">
+        <!-- BARRA LATERAL: LISTA Y FILTRO DE PACIENTES -->
+        <aside class="sidebar">
+            <div class="brand-header">
+                <div class="logo-circles">
+                    <span>2</span><span>M</span><span>A</span><span>S</span><span>2</span>
+                </div>
+                <div class="logo-circles">
+                    <span>M</span><span>A</span><span>N</span><span>O</span><span>S</span>
+                </div>
+                <p class="subtitle">Centro de Masaje y Osteopatía</p>
+            </div>
+
+            <div class="sidebar-actions">
+                <button id="btn-new-patient" class="btn btn-primary">+ Nuevo Paciente</button>
+                <div class="search-box">
+                    <input type="text" id="search-input" placeholder="Buscar por nombre, DNI o teléfono..." />
+                </div>
+            </div>
+
+            <div class="patient-list-header">
+                <span>Pacientes registrados (<span id="patient-count">0</span>)</span>
+            </div>
+
+            <ul id="patient-list" class="patient-list">
+                <!-- Se rellena dinámicamente con JS -->
+            </ul>
+
+            <div class="sidebar-footer">
+                <button id="btn-export" class="btn btn-secondary btn-sm">Exportar Copia (.json)</button>
+                <label for="import-file" class="btn btn-secondary btn-sm file-label">Importar Copia</label>
+                <input type="file" id="import-file" accept=".json" hidden />
+            </div>
+        </aside>
+
+        <!-- ÁREA PRINCIPAL: FICHA DE DOS CARAS -->
+        <main class="main-content">
+            <header class="top-bar">
+                <div class="tabs">
+                    <button class="tab-btn active" data-tab="cara1">Cara 1: Hoja Paciente</button>
+                    <button class="tab-btn" data-tab="cara2">Cara 2: Consentimiento LOPD y Firma</button>
+                </div>
+
+                <div class="top-actions">
+                    <span id="save-status" class="save-status">Sin guardar</span>
+                    <button id="btn-save" class="btn btn-success">Guardar Ficha</button>
+                    <button id="btn-print" class="btn btn-outline">Imprimir / PDF</button>
+                    <button id="btn-delete" class="btn btn-danger" title="Eliminar ficha">Eliminar</button>
+                </div>
+            </header>
+
+            <form id="patient-form" autocomplete="off">
+                <input type="hidden" id="patient-id" />
+
+                <!-- ==================== CARA 1: HOJA PACIENTE ==================== -->
+                <section id="tab-cara1" class="tab-panel active sheet">
+                    <div class="sheet-header">
+                        <h1>Hoja PACIENTE</h1>
+                        <div class="sheet-logo">
+                            <strong>2 MAS 2 MANOS</strong>
+                            <small>C/ Alzina, 15 - Local 30 - 28044 Madrid</small>
+                        </div>
+                        <div class="sheet-center-type">centro de masaje y osteopatía</div>
+                    </div>
+
+                    <!-- DATOS DEL PACIENTE -->
+                    <fieldset class="form-section">
+                        <legend>DATOS DEL PACIENTE</legend>
+                        <div class="grid-row grid-3">
+                            <div class="field col-span-2">
+                                <label for="nombre">Nombre y Apellidos *</label>
+                                <input type="text" id="nombre" required placeholder="Ej. María García López" />
+                            </div>
+                            <div class="field">
+                                <label for="fecha">Fecha</label>
+                                <input type="date" id="fecha" />
+                            </div>
+                        </div>
+
+                        <div class="grid-row grid-3">
+                            <div class="field">
+                                <label for="edad">Edad</label>
+                                <input type="number" id="edad" min="0" max="120" placeholder="Años" />
+                            </div>
+                            <div class="field col-span-2">
+                                <label for="email">E-mail</label>
+                                <input type="email" id="email" placeholder="cliente@ejemplo.com" />
+                            </div>
+                        </div>
+
+                        <div class="grid-row grid-3">
+                            <div class="field col-span-2">
+                                <label for="direccion">Dirección</label>
+                                <input type="text" id="direccion" placeholder="Calle, número, piso, código postal..." />
+                            </div>
+                            <div class="field">
+                                <label for="telefono">Teléfono</label>
+                                <input type="tel" id="telefono" placeholder="600 000 000" />
+                            </div>
+                        </div>
+
+                        <div class="field">
+                            <label for="motivo">Motivo de la consulta</label>
+                            <input type="text" id="motivo"
+                                placeholder="Dolor lumbar, contractura cervical, descarga..." />
+                        </div>
+
+                        <div class="field">
+                            <label for="anamnesis">Anamnesis</label>
+                            <textarea id="anamnesis" rows="3"
+                                placeholder="Antecedentes, evolución del dolor, hábitos posturales..."></textarea>
+                        </div>
+                    </fieldset>
+
+                    <!-- DATOS APORTADOS -->
+                    <fieldset class="form-section">
+                        <legend>DATOS APORTADOS</legend>
+                        <div class="field">
+                            <label for="diagnostico">DIAGNÓSTICO MÉDICO</label>
+                            <input type="text" id="diagnostico" />
+                        </div>
+                        <div class="field">
+                            <label for="tratamiento">TRATAMIENTO MÉDICO</label>
+                            <input type="text" id="tratamiento" />
+                        </div>
+                        <div class="field">
+                            <label for="pruebas">PRUEBAS MÉDICAS</label>
+                            <input type="text" id="pruebas" placeholder="Radiografías, resonancias, ecografías..." />
+                        </div>
+                    </fieldset>
+
+                    <!-- CONTRAINDICACIONES -->
+                    <fieldset class="form-section">
+                        <legend>CONTRAINDICACIONES</legend>
+                        <div class="checkbox-group">
+                            <label><input type="checkbox" name="contra" value="HTA" /> HTA</label>
+                            <label><input type="checkbox" name="contra" value="NEOPLASIA" /> NEOPLASIA</label>
+                            <label><input type="checkbox" name="contra" value="INFLAMACIÓN" /> INFLAMACIÓN</label>
+                            <label><input type="checkbox" name="contra" value="INFECCIÓN" /> INFECCIÓN</label>
+                            <label><input type="checkbox" name="contra" value="ARTRITIS" /> ARTRITIS</label>
+                            <label><input type="checkbox" name="contra" value="OSTEOPOROSIS" /> OSTEOPOROSIS</label>
+                            <label class="other-contra">
+                                <input type="checkbox" name="contra" value="OTRO" id="chk-otro" /> OTRO:
+                                <input type="text" id="contra-otro-texto" placeholder="Especificar..." />
+                            </label>
+                        </div>
+                    </fieldset>
+
+                    <!-- EXPLORACIÓN (MAPA CORPORAL INTERACTIVO) -->
+                    <fieldset class="form-section">
+                        <legend>EXPLORACIÓN (Toca en el dibujo para marcar zonas)</legend>
+                        <div class="body-map-toolbar">
+                            <span>Color de marca:</span>
+                            <button type="button" class="marker-btn active" data-color="#dc2626">● Dolor (Rojo)</button>
+                            <button type="button" class="marker-btn" data-color="#2563eb">● Tensión / Rigidez
+                                (Azul)</button>
+                            <button type="button" id="btn-clear-markers" class="btn btn-secondary btn-sm">Borrar
+                                marcas</button>
+                        </div>
+
+                        <div class="body-map-wrapper" id="body-map-container">
+                            <!-- Silueta esquemática anterior, posterior y cráneo -->
+                            <svg id="body-svg" viewBox="0 0 600 280" xmlns="http://www.w3.org/2000/svg">
+                                <!-- Vista Anterior -->
+                                <g transform="translate(80, 15)" stroke="#475569" stroke-width="2" fill="#f8fafc">
+                                    <text x="45" y="-2" text-anchor="middle" font-size="11" fill="#334155" stroke="none"
+                                        font-weight="bold">ANTERIOR</text>
+                                    <circle cx="45" cy="22" r="16" />
+                                    <rect x="39" y="38" width="12" height="12" />
+                                    <path d="M20,50 L70,50 L65,125 L25,125 Z" />
+                                    <path d="M20,52 L5,115 L14,118 L25,65" />
+                                    <path d="M70,52 L85,115 L76,118 L65,65" />
+                                    <path d="M26,125 L22,235 L36,235 L43,145 L47,145 L54,235 L68,235 L64,125 Z" />
+                                </g>
+
+                                <!-- Vista Posterior -->
+                                <g transform="translate(245, 15)" stroke="#475569" stroke-width="2" fill="#f8fafc">
+                                    <text x="45" y="-2" text-anchor="middle" font-size="11" fill="#334155" stroke="none"
+                                        font-weight="bold">POSTERIOR</text>
+                                    <circle cx="45" cy="22" r="16" />
+                                    <rect x="39" y="38" width="12" height="12" />
+                                    <path d="M20,50 L70,50 L65,125 L25,125 Z" />
+                                    <!-- Columna vertebral -->
+                                    <line x1="45" y1="38" x2="45" y2="125" stroke-dasharray="4 3" />
+                                    <path d="M20,52 L5,115 L14,118 L25,65" />
+                                    <path d="M70,52 L85,115 L76,118 L65,65" />
+                                    <path d="M26,125 L22,235 L36,235 L43,145 L47,145 L54,235 L68,235 L64,125 Z" />
+                                </g>
+
+                                <!-- Vistas Craneales -->
+                                <g transform="translate(435, 25)" stroke="#475569" stroke-width="2" fill="#f8fafc">
+                                    <text x="45" y="-10" text-anchor="middle" font-size="11" fill="#334155"
+                                        stroke="none" font-weight="bold">CRÁNEO / BASE</text>
+                                    <ellipse cx="45" cy="45" rx="34" ry="42" />
+                                    <line x1="45" y1="3" x2="45" y2="87" stroke-dasharray="3 3" />
+                                    <line x1="11" y1="45" x2="79" y2="45" stroke-dasharray="3 3" />
+
+                                    <ellipse cx="45" cy="165" rx="34" ry="42" />
+                                    <path d="M25,145 Q45,160 65,145" fill="none" />
+                                    <line x1="45" y1="123" x2="45" y2="207" stroke-dasharray="3 3" />
+                                </g>
+                            </svg>
+                            <div id="markers-layer"></div>
+                        </div>
+
+                        <div class="field">
+                            <label for="observaciones">OBSERVACIONES</label>
+                            <textarea id="observaciones" rows="3"
+                                placeholder="Notas adicionales de la exploración y sesión..."></textarea>
+                        </div>
+                    </fieldset>
+
+                    <p class="legal-footer-note">
+                        Aviso de confidencialidad: Este documento y sus datos asociados son confidenciales y están
+                        dirigidos exclusivamente a su destinatario. Sus datos figuran en un fichero propiedad de José
+                        Mora Villarejo. Si desea acceder a sus datos, rectificarlos, cancelarlos o oponerse a su
+                        tratamiento, diríjase a José Mora Villarejo.
+                    </p>
+                </section>
+
+                <!-- ==================== CARA 2: CONSENTIMIENTO LOPD ==================== -->
+                <section id="tab-cara2" class="tab-panel sheet">
+                    <div class="lopd-container">
+                        <h2 class="lopd-title">CONSENTIMIENTO LOPD DEL CLIENTE</h2>
+
+                        <p class="lopd-text">
+                            En cumplimiento de la Ley Orgánica 3/2018 de Protección de Datos y Garantía de los Derechos
+                            Digitales y el Reglamento Europeo de Protección de Datos 2016/679, Ud. autoriza que sus
+                            datos de carácter personal pasen a formar parte del sistema de tratamiento de datos de
+                            <strong>José Mora Villarejo</strong> y que serán tratados con la finalidad de prestarle el
+                            servicio de masaje o técnicas manuales solicitado. Sus datos serán conservados durante el
+                            plazo establecido legalmente.
+                        </p>
+
+                        <p class="lopd-text">
+                            Puede ejercitar gratuitamente los derechos de acceso, oposición, rectificación, cancelación
+                            o supresión, revocación del consentimiento, portabilidad y limitación del tratamiento de los
+                            datos, dirigiéndose a <strong>José Mora Villarejo, C/ Alzina, nº 15 - Local 30, de Madrid,
+                                C.P. 28044</strong>.
+                        </p>
+
+                        <div class="lopd-choices">
+                            <label class="choice-item">
+                                <input type="radio" name="lopd_comunicaciones" value="autorizo" />
+                                <span><strong>Autorizo</strong> que esta Clínica pueda enviarme por cualquier medio,
+                                    correo electrónico, teléfono móvil (mensaje telefónico y/o mensaje Whatsapp), todo
+                                    tipo de información referente a los servicios que presta el Centro, sus ofertas y
+                                    promociones.</span>
+                            </label>
+
+                            <label class="choice-item">
+                                <input type="radio" name="lopd_comunicaciones" value="no_deseo" />
+                                <span><strong>No deseo</strong> recibir información referente a los servicios, ofertas y
+                                    promociones de esta Clínica.</span>
+                            </label>
+                        </div>
+
+                        <div class="lopd-identity">
+                            <div class="inline-field">
+                                <span>D./Dña.</span>
+                                <input type="text" id="lopd-nombre" placeholder="Nombre completo del cliente" />
+                            </div>
+                            <div class="inline-field">
+                                <span>con DNI</span>
+                                <input type="text" id="lopd-dni" placeholder="12345678X" />
+                            </div>
+                        </div>
+
+                        <p class="lopd-text">
+                            Mediante mi firma dejo constancia de la aceptación de todo lo expuesto anteriormente en este
+                            documento, y que soy conocedor de mis derechos y obligaciones según la normativa de
+                            Protección de Datos de Carácter Personal.
+                        </p>
+
+                        <!-- PANEL DE FIRMA TÁCTIL PARA TABLET -->
+                        <div class="signature-section">
+                            <div class="signature-header">
+                                <label>Firma del interesado/a (Firme dentro del recuadro con el dedo o lápiz):</label>
+                                <button type="button" id="btn-clear-signature" class="btn btn-secondary btn-sm">Limpiar
+                                    firma</button>
+                            </div>
+                            <div class="canvas-wrapper">
+                                <canvas id="signature-pad"></canvas>
+                            </div>
+                        </div>
+
+                        <div class="lopd-date-row">
+                            <span>En</span>
+                            <input type="text" id="lopd-lugar" value="Madrid" />
+                            <span>a</span>
+                            <input type="number" id="lopd-dia" min="1" max="31" placeholder="Día" />
+                            <span>de</span>
+                            <input type="text" id="lopd-mes" placeholder="Mes" />
+                            <span>de 20</span>
+                            <input type="text" id="lopd-anio" maxlength="2" placeholder="26" />
+                        </div>
+                    </div>
+                </section>
+            </form>
+        </main>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+
+</html>
