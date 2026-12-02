@@ -109,7 +109,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         savedImage = null;
       },
       toDataURL() {
-        // Comprimimos a JPEG ligero para que Google Sheets lo guarde sin límites
         return hasInk ? canvasEl.toDataURL('image/jpeg', 0.6) : null;
       },
       loadFromDataURL(dataUrl) {
@@ -179,7 +178,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const response = await fetch(GOOGLE_DRIVE_URL);
       const drivePatients = await response.json();
       if (Array.isArray(drivePatients)) {
-        patients = drivePatients.reverse(); // Más recientes primero
+        patients = drivePatients.reverse();
         localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
         renderPatientList(searchInput.value);
         saveStatus.textContent = '☁️ Drive conectado';
@@ -277,17 +276,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
     renderPatientList(searchInput.value);
 
-    // 2. Enviar a Google Drive
+    // 2. Enviar a Google Drive mediante formulario estándar (evita bloqueo CORS)
     try {
-      await fetch(GOOGLE_DRIVE_URL, {
+      const formData = new URLSearchParams();
+      formData.append('payload', JSON.stringify({ action: 'save', patient: patientData }));
+
+      const res = await fetch(GOOGLE_DRIVE_URL, {
         method: 'POST',
-        mode: 'no-cors',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'save', patient: patientData })
+        body: formData
       });
-      saveStatus.textContent = '✓ Guardado en Drive';
+      const result = await res.json();
+      if (result.status === 'ok') {
+        saveStatus.textContent = '✓ Guardado en Drive';
+      } else {
+        saveStatus.textContent = '⚠️ Error en hoja Drive';
+      }
     } catch (err) {
-      console.error(err);
+      console.error('Error Drive:', err);
       saveStatus.textContent = '⚠️ Guardado solo en tablet';
     }
   }
@@ -348,11 +353,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     newPatientForm();
 
     try {
+      const formData = new URLSearchParams();
+      formData.append('payload', JSON.stringify({ action: 'delete', id: idToDelete }));
+
       await fetch(GOOGLE_DRIVE_URL, {
         method: 'POST',
-        mode: 'no-cors',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'delete', id: idToDelete })
+        body: formData
       });
       saveStatus.textContent = '✓ Eliminado de Drive';
     } catch (err) {
@@ -422,11 +428,11 @@ document.addEventListener('DOMContentLoaded', async () => {
           localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
           newPatientForm();
           for (const p of patients) {
+            const formData = new URLSearchParams();
+            formData.append('payload', JSON.stringify({ action: 'save', patient: p }));
             await fetch(GOOGLE_DRIVE_URL, {
               method: 'POST',
-              mode: 'no-cors',
-              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-              body: JSON.stringify({ action: 'save', patient: p })
+              body: formData
             });
           }
           alert(`Se han subido ${patients.length} fichas a Google Drive.`);
