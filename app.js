@@ -1,9 +1,10 @@
-document.addEventListener('DOMContentLoaded', () => {
-  const STORAGE_KEY = '2mas2manos_pacientes_v1';
-  let patients = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+const GOOGLE_DRIVE_URL = 'https://script.google.com/macros/s/AKfycbx-eYAcCOnkS6Tz5I14zAPcZo0MxpAfbANKbY6H87GGN5ezSAfqRLi4uD0VvxTryeEE/exec';
+
+document.addEventListener('DOMContentLoaded', async () => {
+  const LOCAL_BACKUP_KEY = '2mas2manos_cache_local';
+  let patients = JSON.parse(localStorage.getItem(LOCAL_BACKUP_KEY)) || [];
   let currentPatientId = null;
-  let bodyMarkers = [];
-  let activeMarkerColor = '#dc2626';
+  let activeBodyColor = '#dc2626';
 
   // Referencias DOM
   const patientListEl = document.getElementById('patient-list');
@@ -36,7 +37,111 @@ document.addEventListener('DOMContentLoaded', () => {
   const fieldLopdMes = document.getElementById('lopd-mes');
   const fieldLopdAnio = document.getElementById('lopd-anio');
 
-  // ================= PESTAÑAS (CARA 1 / CARA 2) =================
+  // ================= UTILIDAD LIENZOS (FIRMA Y CUERPO) =================
+  function setupDrawingCanvas(canvasEl, getColorFn, lineWidth = 3) {
+    const ctx = canvasEl.getContext('2d');
+    let drawing = false;
+    let hasInk = false;
+    let savedImage = null;
+
+    function resize() {
+      const rect = canvasEl.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+
+      if (hasInk) savedImage = canvasEl.toDataURL('image/png');
+
+      canvasEl.width = rect.width;
+      canvasEl.height = rect.height;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = lineWidth;
+
+      if (savedImage) {
+        const img = new Image();
+        img.onload = () => ctx.drawImage(img, 0, 0, canvasEl.width, canvasEl.height);
+        img.src = savedImage;
+      }
+    }
+
+    function getCoords(e) {
+      const rect = canvasEl.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    }
+
+    canvasEl.addEventListener('pointerdown', (e) => {
+      if (canvasEl.width === 0) resize();
+      canvasEl.setPointerCapture(e.pointerId);
+      drawing = true;
+      hasInk = true;
+      const pos = getCoords(e);
+      ctx.strokeStyle = getColorFn();
+      ctx.lineWidth = lineWidth;
+      ctx.beginPath();
+      ctx.moveTo(pos.x, pos.y);
+      ctx.lineTo(pos.x + 0.1, pos.y + 0.1);
+      ctx.stroke();
+    });
+
+    canvasEl.addEventListener('pointermove', (e) => {
+      if (!drawing) return;
+      const pos = getCoords(e);
+      ctx.lineTo(pos.x, pos.y);
+      ctx.stroke();
+    });
+
+    function endStroke(e) {
+      if (!drawing) return;
+      drawing = false;
+      if (canvasEl.hasPointerCapture(e.pointerId)) {
+        canvasEl.releasePointerCapture(e.pointerId);
+      }
+      savedImage = canvasEl.toDataURL('image/png');
+    }
+
+    canvasEl.addEventListener('pointerup', endStroke);
+    canvasEl.addEventListener('pointercancel', endStroke);
+
+    return {
+      resize,
+      clear() {
+        ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+        hasInk = false;
+        savedImage = null;
+      },
+      toDataURL() {
+        // Comprimimos a JPEG ligero para que Google Sheets lo guarde sin límites
+        return hasInk ? canvasEl.toDataURL('image/jpeg', 0.6) : null;
+      },
+      loadFromDataURL(dataUrl) {
+        this.clear();
+        if (!dataUrl) return;
+        savedImage = dataUrl;
+        hasInk = true;
+        resize();
+        const img = new Image();
+        img.onload = () => {
+          if (canvasEl.width > 0) ctx.drawImage(img, 0, 0, canvasEl.width, canvasEl.height);
+        };
+        img.src = dataUrl;
+      }
+    };
+  }
+
+  const bodyPad = setupDrawingCanvas(document.getElementById('body-canvas'), () => activeBodyColor, 4);
+  const signaturePad = setupDrawingCanvas(document.getElementById('signature-pad'), () => '#0f172a', 2.5);
+
+  document.querySelectorAll('.marker-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.marker-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      activeBodyColor = btn.dataset.color;
+    });
+  });
+
+  document.getElementById('btn-clear-markers').addEventListener('click', () => bodyPad.clear());
+  document.getElementById('btn-clear-signature').addEventListener('click', () => signaturePad.clear());
+
+  // ================= PESTAÑAS =================
   const tabBtns = document.querySelectorAll('.tab-btn');
   const tabPanels = document.querySelectorAll('.tab-panel');
 
@@ -44,147 +149,47 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.addEventListener('click', () => {
       tabBtns.forEach((b) => b.classList.remove('active'));
       tabPanels.forEach((p) => p.classList.remove('active'));
-
       btn.classList.add('active');
-      const target = document.getElementById(`tab-${btn.dataset.tab}`);
-      target.classList.add('active');
+      document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
 
-      // Ajustar tamaño del canvas al mostrar Cara 2
-      if (btn.dataset.tab === 'cara2') {
-        resizeSignatureCanvas(true);
-      }
+      requestAnimationFrame(() => {
+        if (btn.dataset.tab === 'cara1') bodyPad.resize();
+        if (btn.dataset.tab === 'cara2') signaturePad.resize();
+      });
     });
   });
 
-  // Sincronizar nombre entre Cara 1 y Cara 2 automáticamente
+  window.addEventListener('resize', () => {
+    bodyPad.resize();
+    signaturePad.resize();
+  });
+
   fieldNombre.addEventListener('input', () => {
-    if (!fieldLopdNombre.dataset.edited) {
-      fieldLopdNombre.value = fieldNombre.value;
-    }
+    if (!fieldLopdNombre.dataset.edited) fieldLopdNombre.value = fieldNombre.value;
   });
   fieldLopdNombre.addEventListener('input', () => {
     fieldLopdNombre.dataset.edited = 'true';
   });
 
-  // ================= PANEL DE FIRMA TÁCTIL (CANVAS) =================
-  const canvas = document.getElementById('signature-pad');
-  const ctx = canvas.getContext('2d');
-  let isDrawing = false;
-  let hasSignature = false;
-
-  function resizeSignatureCanvas(preserve = false) {
-    const tempImg = preserve && hasSignature ? canvas.toDataURL() : null;
-    const rect = canvas.parentElement.getBoundingClientRect();
-    if (rect.width === 0) return;
-
-    canvas.width = rect.width;
-    canvas.height = rect.height;
-    ctx.lineWidth = 2.5;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#0f172a';
-
-    if (tempImg) {
-      const img = new Image();
-      img.onload = () => ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      img.src = tempImg;
+  // ================= SINCRONIZACIÓN CON GOOGLE DRIVE =================
+  async function loadFromDrive() {
+    renderPatientList(searchInput.value);
+    saveStatus.textContent = 'Sincronizando Drive...';
+    try {
+      const response = await fetch(GOOGLE_DRIVE_URL);
+      const drivePatients = await response.json();
+      if (Array.isArray(drivePatients)) {
+        patients = drivePatients.reverse(); // Más recientes primero
+        localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
+        renderPatientList(searchInput.value);
+        saveStatus.textContent = '☁️ Drive conectado';
+      }
+    } catch (err) {
+      console.error(err);
+      saveStatus.textContent = '⚠️ Modo local (sin red)';
     }
   }
 
-  function getPointerPos(e) {
-    const rect = canvas.getBoundingClientRect();
-    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
-    return {
-      x: clientX - rect.left,
-      y: clientY - rect.top
-    };
-  }
-
-  function startDrawing(e) {
-    e.preventDefault();
-    isDrawing = true;
-    hasSignature = true;
-    const pos = getPointerPos(e);
-    ctx.beginPath();
-    ctx.moveTo(pos.x, pos.y);
-  }
-
-  function draw(e) {
-    if (!isDrawing) return;
-    e.preventDefault();
-    const pos = getPointerPos(e);
-    ctx.lineTo(pos.x, pos.y);
-    ctx.stroke();
-  }
-
-  function stopDrawing() {
-    isDrawing = false;
-  }
-
-  canvas.addEventListener('mousedown', startDrawing);
-  canvas.addEventListener('mousemove', draw);
-  window.addEventListener('mouseup', stopDrawing);
-
-  canvas.addEventListener('touchstart', startDrawing, { passive: false });
-  canvas.addEventListener('touchmove', draw, { passive: false });
-  canvas.addEventListener('touchend', stopDrawing);
-
-  document.getElementById('btn-clear-signature').addEventListener('click', () => {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    hasSignature = false;
-  });
-
-  window.addEventListener('resize', () => resizeSignatureCanvas(true));
-
-  // ================= MAPA CORPORAL INTERACTIVO =================
-  const bodyMapContainer = document.getElementById('body-map-container');
-  const markersLayer = document.getElementById('markers-layer');
-
-  document.querySelectorAll('.marker-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.marker-btn').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      activeMarkerColor = btn.dataset.color;
-    });
-  });
-
-  bodyMapContainer.addEventListener('click', (e) => {
-    if (e.target.classList.contains('body-marker')) {
-      const idx = Number(e.target.dataset.index);
-      bodyMarkers.splice(idx, 1);
-      renderBodyMarkers();
-      return;
-    }
-
-    const rect = bodyMapContainer.getBoundingClientRect();
-    const xPercent = ((e.clientX - rect.left) / rect.width) * 100;
-    const yPercent = ((e.clientY - rect.top) / rect.height) * 100;
-
-    bodyMarkers.push({ x: xPercent, y: yPercent, color: activeMarkerColor });
-    renderBodyMarkers();
-  });
-
-  document.getElementById('btn-clear-markers').addEventListener('click', () => {
-    bodyMarkers = [];
-    renderBodyMarkers();
-  });
-
-  function renderBodyMarkers() {
-    markersLayer.innerHTML = '';
-    bodyMarkers.forEach((m, index) => {
-      const dot = document.createElement('div');
-      dot.className = 'body-marker';
-      dot.style.left = `${m.x}%`;
-      dot.style.top = `${m.y}%`;
-      dot.style.backgroundColor = m.color;
-      dot.dataset.index = index;
-      dot.title = 'Toca para eliminar marca';
-      markersLayer.appendChild(dot);
-    });
-  }
-
-  // ================= GESTIÓN DE PACIENTES (CRUD) =================
   function setDefaultDates() {
     const today = new Date();
     const yyyy = today.getFullYear();
@@ -206,16 +211,18 @@ document.addEventListener('DOMContentLoaded', () => {
     currentPatientId = null;
     form.reset();
     delete fieldLopdNombre.dataset.edited;
-    bodyMarkers = [];
-    renderBodyMarkers();
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    hasSignature = false;
+    bodyPad.clear();
+    signaturePad.clear();
     setDefaultDates();
     saveStatus.textContent = 'Ficha nueva';
     renderPatientList(searchInput.value);
+    requestAnimationFrame(() => {
+      bodyPad.resize();
+      signaturePad.resize();
+    });
   }
 
-  function saveCurrentPatient() {
+  async function saveCurrentPatient() {
     const nombreVal = fieldNombre.value.trim();
     if (!nombreVal) {
       alert('Por favor, introduce al menos el Nombre del paciente en la Cara 1.');
@@ -223,6 +230,8 @@ document.addEventListener('DOMContentLoaded', () => {
       fieldNombre.focus();
       return;
     }
+
+    saveStatus.textContent = 'Guardando en Drive...';
 
     const contras = Array.from(document.querySelectorAll('input[name="contra"]:checked')).map(
       (el) => el.value
@@ -245,7 +254,7 @@ document.addEventListener('DOMContentLoaded', () => {
       contraindicaciones: contras,
       contraOtroTexto: fieldContraOtroTexto.value,
       observaciones: fieldObservaciones.value,
-      bodyMarkers: bodyMarkers,
+      bodyDrawingData: bodyPad.toDataURL(),
       lopdComunicaciones: lopdRadio ? lopdRadio.value : '',
       lopdNombre: fieldLopdNombre.value || nombreVal,
       lopdDni: fieldLopdDni.value,
@@ -253,21 +262,34 @@ document.addEventListener('DOMContentLoaded', () => {
       lopdDia: fieldLopdDia.value,
       lopdMes: fieldLopdMes.value,
       lopdAnio: fieldLopdAnio.value,
-      signatureData: hasSignature ? canvas.toDataURL('image/png') : null,
+      signatureData: signaturePad.toDataURL(),
       updatedAt: new Date().toISOString()
     };
 
+    // 1. Guardar inmediatamente en la copia local de respaldo
     const existingIndex = patients.findIndex((p) => p.id === patientData.id);
     if (existingIndex >= 0) {
       patients[existingIndex] = patientData;
     } else {
       patients.unshift(patientData);
     }
-
     currentPatientId = patientData.id;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(patients));
-    saveStatus.textContent = '✓ Guardado';
+    localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
     renderPatientList(searchInput.value);
+
+    // 2. Enviar a Google Drive
+    try {
+      await fetch(GOOGLE_DRIVE_URL, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'save', patient: patientData })
+      });
+      saveStatus.textContent = '✓ Guardado en Drive';
+    } catch (err) {
+      console.error(err);
+      saveStatus.textContent = '⚠️ Guardado solo en tablet';
+    }
   }
 
   function loadPatient(id) {
@@ -290,16 +312,12 @@ document.addEventListener('DOMContentLoaded', () => {
     fieldContraOtroTexto.value = p.contraOtroTexto || '';
     fieldObservaciones.value = p.observaciones || '';
 
-    // Contraindicaciones
     document.querySelectorAll('input[name="contra"]').forEach((chk) => {
       chk.checked = (p.contraindicaciones || []).includes(chk.value);
     });
 
-    // Mapa corporal
-    bodyMarkers = p.bodyMarkers ? [...p.bodyMarkers] : [];
-    renderBodyMarkers();
+    bodyPad.loadFromDataURL(p.bodyDrawingData || null);
 
-    // LOPD
     document.querySelectorAll('input[name="lopd_comunicaciones"]').forEach((rad) => {
       rad.checked = rad.value === p.lopdComunicaciones;
     });
@@ -311,34 +329,35 @@ document.addEventListener('DOMContentLoaded', () => {
     fieldLopdMes.value = p.lopdMes || '';
     fieldLopdAnio.value = p.lopdAnio || '';
 
-    // Firma
-    resizeSignatureCanvas(false);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    hasSignature = false;
-    if (p.signatureData) {
-      const img = new Image();
-      img.onload = () => {
-        resizeSignatureCanvas(false);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        hasSignature = true;
-      };
-      img.src = p.signatureData;
-    }
+    signaturePad.loadFromDataURL(p.signatureData || null);
 
     saveStatus.textContent = 'Ficha cargada';
     renderPatientList(searchInput.value);
   }
 
-  function deleteCurrentPatient() {
+  async function deleteCurrentPatient() {
     if (!currentPatientId) {
       newPatientForm();
       return;
     }
     if (!confirm('¿Seguro que deseas eliminar esta ficha de paciente?')) return;
 
-    patients = patients.filter((p) => p.id !== currentPatientId);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(patients));
+    const idToDelete = currentPatientId;
+    patients = patients.filter((p) => p.id !== idToDelete);
+    localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
     newPatientForm();
+
+    try {
+      await fetch(GOOGLE_DRIVE_URL, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'delete', id: idToDelete })
+      });
+      saveStatus.textContent = '✓ Eliminado de Drive';
+    } catch (err) {
+      console.error(err);
+    }
   }
 
   function renderPatientList(filterText = '') {
@@ -378,7 +397,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // ================= EXPORTAR / IMPORTAR COPIA JSON =================
+  // Exportar / Importar copia JSON extra
   document.getElementById('btn-export').addEventListener('click', () => {
     const dataStr = JSON.stringify(patients, null, 2);
     const blob = new Blob([dataStr], { type: 'application/json' });
@@ -395,16 +414,22 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         const imported = JSON.parse(event.target.result);
         if (Array.isArray(imported)) {
           patients = imported;
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(patients));
+          localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
           newPatientForm();
-          alert(`Se han importado ${patients.length} fichas correctamente.`);
-        } else {
-          alert('El archivo no tiene un formato válido.');
+          for (const p of patients) {
+            await fetch(GOOGLE_DRIVE_URL, {
+              method: 'POST',
+              mode: 'no-cors',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ action: 'save', patient: p })
+            });
+          }
+          alert(`Se han subido ${patients.length} fichas a Google Drive.`);
         }
       } catch (err) {
         alert('Error al leer el archivo JSON.');
@@ -413,13 +438,13 @@ document.addEventListener('DOMContentLoaded', () => {
     reader.readAsText(file);
   });
 
-  // Eventos principales
   document.getElementById('btn-new-patient').addEventListener('click', newPatientForm);
   document.getElementById('btn-save').addEventListener('click', saveCurrentPatient);
   document.getElementById('btn-delete').addEventListener('click', deleteCurrentPatient);
   document.getElementById('btn-print').addEventListener('click', () => window.print());
   searchInput.addEventListener('input', (e) => renderPatientList(e.target.value));
 
-  // Inicializar aplicación
+  // Arrancar: preparar formulario y cargar pacientes desde Drive
   newPatientForm();
+  await loadFromDrive();
 });
