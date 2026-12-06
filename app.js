@@ -1083,26 +1083,78 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  async function saveCurrentPatient() {
+async function saveCurrentPatient() {
     if (scannedViewer.style.display === 'block') {
       alert('Esta es una ficha escaneada en foto (ya está guardada en Google Drive).');
       return;
     }
 
+    // 1. Validar Nombre
     const nombreVal = fieldNombre.value.trim();
     if (!nombreVal) {
-      alert('Por favor, introduce al menos el Nombre del paciente en la Cara 1.');
+      alert('❌ Falta el Nombre y Apellidos del paciente en la Cara 1.');
       tabBtns[0].click();
       fieldNombre.focus();
       return;
     }
 
-    // Validar DNI antes de guardar si está relleno
-    if (fieldLopdDni.value.trim()) {
-      const dniCheck = validateSpanishDNI(fieldLopdDni.value);
-      if (dniCheck.valid === false) {
-        if (!confirm(`Aviso: ${dniCheck.msg}. ¿Deseas guardar igualmente?`)) return;
-      }
+    // 2. Validar Fecha de Nacimiento / Edad
+    if (birthDateInput && !birthDateInput.value && !fieldEdad.value.trim()) {
+      alert('❌ Selecciona la Fecha de Nacimiento del paciente en la Cara 1.');
+      tabBtns[0].click();
+      birthDateInput.focus();
+      return;
+    }
+
+    // 3. Validar Teléfono obligatorio y correcto
+    const phoneCheck = formatAndValidatePhone(fieldTelefono.value);
+    if (!phoneCheck.valid) {
+      alert(`❌ Teléfono incorrecto o vacío: ${phoneCheck.msg || 'Introduce 9 dígitos válidos'}`);
+      tabBtns[0].click();
+      fieldTelefono.focus();
+      return;
+    }
+    fieldTelefono.value = phoneCheck.formatted;
+
+    // 4. Validar Email obligatorio y correcto
+    const emailVal = fieldEmail.value.trim();
+    if (!emailVal || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
+      alert('❌ Introduce un Email válido del paciente en la Cara 1.');
+      tabBtns[0].click();
+      fieldEmail.focus();
+      return;
+    }
+
+    // 5. Validar Motivo de consulta
+    if (!fieldMotivo.value.trim()) {
+      alert('❌ Indica el Motivo de la consulta en la Cara 1.');
+      tabBtns[0].click();
+      fieldMotivo.focus();
+      return;
+    }
+
+    // 6. Validar DNI/NIE obligatorio y real (Módulo 23)
+    const dniCheck = validateSpanishDNI(fieldLopdDni.value);
+    if (!dniCheck.valid) {
+      alert(`❌ DNI/NIE obligatorio o incorrecto: ${dniCheck.msg || 'Introduce un DNI/NIE válido'}`);
+      tabBtns[1].click();
+      fieldLopdDni.focus();
+      return;
+    }
+
+    // 7. Validar opción LOPD marcada y Firma obligatoria
+    const lopdRadio = document.querySelector('input[name="lopd_comunicaciones"]:checked');
+    if (!lopdRadio) {
+      alert('❌ Marca si el paciente autoriza o no las comunicaciones en la Cara 2 (LOPD).');
+      tabBtns[1].click();
+      return;
+    }
+
+    const sigData = signaturePad.toDataURL();
+    if (!sigData) {
+      alert('❌ La ficha no se puede guardar sin la firma del paciente en la Cara 2 (LOPD).');
+      tabBtns[1].click();
+      return;
     }
 
     saveStatus.textContent = 'Guardando en Drive...';
@@ -1110,7 +1162,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const contras = Array.from(document.querySelectorAll('input[name="contra"]:checked')).map(
       (el) => el.value
     );
-    const lopdRadio = document.querySelector('input[name="lopd_comunicaciones"]:checked');
 
     const patientData = {
       id: currentPatientId || Date.now().toString(),
@@ -1118,9 +1169,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       fecha: fieldFecha.value,
       birthDate: birthDateInput ? birthDateInput.value : '',
       edad: fieldEdad.value,
-      email: fieldEmail.value.trim(),
-      telefono: fieldTelefono.value.trim(),
-      motivo: fieldMotivo.value,
+      email: emailVal,
+      telefono: phoneCheck.formatted,
+      motivo: fieldMotivo.value.trim(),
       anamnesis: fieldAnamnesis.value,
       diagnostico: fieldDiagnostico.value,
       tratamiento: fieldTratamiento.value,
@@ -1132,14 +1183,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       sessions: currentSessions,
       bodyDrawingData: bodyPad.toDataURL(),
       bodyMarkers: bodyMarkers,
-      lopdComunicaciones: lopdRadio ? lopdRadio.value : '',
+      lopdComunicaciones: lopdRadio.value,
       lopdNombre: fieldLopdNombre.value || nombreVal,
       lopdDni: fieldLopdDni.value.trim().toUpperCase(),
       lopdLugar: fieldLopdLugar.value,
       lopdDia: fieldLopdDia.value,
       lopdMes: fieldLopdMes.value,
       lopdAnio: fieldLopdAnio.value,
-      signatureData: signaturePad.toDataURL(),
+      signatureData: sigData,
       updatedAt: new Date().toISOString()
     };
 
