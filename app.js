@@ -315,13 +315,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // ================= 5. MODO FIRMA EN MOSTRADOR (KIOSCO LOPD) =================
+// ================= 5. MODO FIRMA EN MOSTRADOR (KIOSCO LOPD SIN BUCLE) =================
   const kioskBanner = document.createElement('div');
   kioskBanner.id = 'kiosk-banner';
   kioskBanner.style.cssText = 'display:none;background:#7c3aed;color:#fff;padding:12px 20px;justify-content:space-between;align-items:center;border-radius:10px;margin-bottom:14px;';
   kioskBanner.innerHTML = `
     <div><strong>✍️ MODO FIRMA DE PACIENTE</strong> — Revisa los datos LOPD, firma abajo y pulsa Confirmar.</div>
-    <button type="button" id="btn-finish-kiosk" style="padding:8px 16px;background:#16a34a;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;">✅ Confirmar Firma y Bloquear</button>
+    <button type="button" id="btn-finish-kiosk" style="padding:10px 18px;background:#16a34a;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;font-size:14px;">✅ Confirmar Firma y Bloquear</button>
   `;
   if (form && form.parentNode) form.parentNode.insertBefore(kioskBanner, form);
 
@@ -331,12 +331,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
     isClientSignMode = true;
-    // Ocultar barra lateral y botones de gestión
     const sidebar = document.querySelector('aside') || document.querySelector('.sidebar');
     if (sidebar) sidebar.style.display = 'none';
     document.querySelectorAll('.top-actions, .tabs-nav').forEach(el => el.style.display = 'none');
 
-    // Cambiar directamente a Cara 2 (LOPD)
     document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
     const tab2 = document.getElementById('tab-cara2');
     if (tab2) tab2.classList.add('active');
@@ -344,23 +342,79 @@ document.addEventListener('DOMContentLoaded', async () => {
     requestAnimationFrame(() => signaturePad.resize());
   }
 
+  function showKioskUnlockOverlay() {
+    // Evitar crear dos pantallas de bloqueo a la vez
+    if (document.getElementById('kiosk-unlock-overlay')) return;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'kiosk-unlock-overlay';
+    overlay.style.cssText = 'position:fixed;inset:0;background:#0f172a;color:#fff;z-index:20000;display:flex;align-items:center;justify-content:center;padding:20px;font-family:sans-serif;';
+    overlay.innerHTML = `
+      <div style="background:#1e293b;padding:28px;border-radius:16px;max-width:420px;width:100%;text-align:center;box-shadow:0 25px 50px -12px rgba(0,0,0,0.5);">
+        <div style="font-size:42px;margin-bottom:10px;">✅</div>
+        <h2 style="margin:0 0 8px;font-size:20px;color:#4ade80;">¡Firma Registrada!</h2>
+        <p style="margin:0 0 20px;font-size:15px;color:#cbd5e1;line-height:1.5;">
+          Muchas gracias. Por favor, <strong>devuelve la tablet al especialista</strong>.
+        </p>
+        <div style="border-top:1px solid #334155;padding-top:18px;text-align:left;">
+          <label style="display:block;font-size:13px;font-weight:600;color:#94a3b8;margin-bottom:6px;">🔒 Clave del especialista para desbloquear:</label>
+          <input type="password" id="kiosk-unlock-pin" placeholder="Introduce la clave..." style="width:100%;padding:12px;border:1px solid #475569;border-radius:8px;background:#0f172a;color:#fff;font-size:16px;margin-bottom:10px;box-sizing:border-box;">
+          <div id="kiosk-unlock-error" style="color:#f87171;font-size:13px;min-height:18px;margin-bottom:8px;"></div>
+          <button type="button" id="btn-kiosk-unlock-submit" style="width:100%;padding:12px;background:#0284c7;color:#fff;border:none;border-radius:8px;font-weight:700;font-size:15px;cursor:pointer;">Desbloquear Panel Clínico</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const pinInput = overlay.querySelector('#kiosk-unlock-pin');
+    const errorEl = overlay.querySelector('#kiosk-unlock-error');
+    const submitBtn = overlay.querySelector('#btn-kiosk-unlock-submit');
+
+    function tryUnlock() {
+      const entered = pinInput.value.trim();
+      if (entered === accessKey) {
+        isClientSignMode = false;
+        const sidebar = document.querySelector('aside') || document.querySelector('.sidebar');
+        if (sidebar) sidebar.style.display = '';
+        document.querySelectorAll('.top-actions, .tabs-nav').forEach(el => el.style.display = '');
+        kioskBanner.style.display = 'none';
+        overlay.remove();
+      } else {
+        errorEl.textContent = '❌ Clave incorrecta. Inténtalo de nuevo.';
+        pinInput.value = '';
+        pinInput.focus();
+      }
+    }
+
+    submitBtn.addEventListener('click', tryUnlock);
+    pinInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        tryUnlock();
+      }
+    });
+  }
+
+  let isFinishingKiosk = false;
   document.getElementById('btn-finish-kiosk').addEventListener('click', async () => {
-    await saveCurrentPatient();
-    alert('¡Gracias! Firma registrada correctamente. Devuelve la tablet al especialista.');
-    // Exigir clave de nuevo para salir del modo mostrador
-    const pin = prompt('🔒 Introduce la clave de la clínica para volver al panel completo:');
-    if (pin && pin.trim() === accessKey) {
-      isClientSignMode = false;
-      const sidebar = document.querySelector('aside') || document.querySelector('.sidebar');
-      if (sidebar) sidebar.style.display = '';
-      document.querySelectorAll('.top-actions, .tabs-nav').forEach(el => el.style.display = '');
-      kioskBanner.style.display = 'none';
-    } else {
-      localStorage.removeItem(SECRET_KEY_STORAGE);
-      location.reload();
+    if (isFinishingKiosk) return;
+    isFinishingKiosk = true;
+    const btnFinish = document.getElementById('btn-finish-kiosk');
+    btnFinish.disabled = true;
+    btnFinish.textContent = 'Guardando firma...';
+
+    try {
+      await saveCurrentPatient();
+      // Solo mostrar pantalla de bloqueo si la ficha se guardó correctamente en Drive
+      if (saveStatus.textContent.includes('Guardado')) {
+        showKioskUnlockOverlay();
+      }
+    } finally {
+      isFinishingKiosk = false;
+      btnFinish.disabled = false;
+      btnFinish.textContent = '✅ Confirmar Firma y Bloquear';
     }
   });
-
   // ================= 6. HISTORIAL DE SESIONES + PRÓXIMA REVISIÓN EN CARA 1 =================
   const tabCara1 = document.getElementById('tab-cara1');
   let nextReviewInput = null;
