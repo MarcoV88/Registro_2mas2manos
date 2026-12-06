@@ -54,7 +54,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   const fieldFecha = document.getElementById('fecha');
   const fieldEdad = document.getElementById('edad');
   const fieldEmail = document.getElementById('email');
-  const fieldDireccion = document.getElementById('direccion');
   const fieldTelefono = document.getElementById('telefono');
   const fieldMotivo = document.getElementById('motivo');
   const fieldAnamnesis = document.getElementById('anamnesis');
@@ -118,21 +117,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     return age >= 0 ? `${age} años` : '';
   }
 
-  const CP_MADRID_MAP = {
-    '28044': 'Madrid (Latina / Aluche)',
-    '28047': 'Madrid (Latina / Lucero)',
-    '28011': 'Madrid (Puerta del Ángel)',
-    '28024': 'Madrid (Campamento)',
-    '28025': 'Madrid (Carabanchel)',
-    '28019': 'Madrid (Carabanchel)',
-    '28054': 'Madrid (PAU Carabanchel)',
-    '28911': 'Leganés, Madrid',
-    '28912': 'Leganés, Madrid',
-    '28921': 'Alcorcón, Madrid',
-    '28922': 'Alcorcón, Madrid',
-    '28223': 'Pozuelo de Alarcón, Madrid',
-    '28660': 'Boadilla del Monte, Madrid'
-  };
 
   function checkDuplicatePatient(dniVal, phoneVal) {
     const cleanDni = (dniVal || '').toUpperCase().replace(/[\s-]/g, '');
@@ -241,19 +225,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  if (fieldDireccion) {
-    fieldDireccion.addEventListener('blur', () => {
-      const match = fieldDireccion.value.match(/\b(\d{5})\b/);
-      if (match) {
-        const cp = match[1];
-        if (CP_MADRID_MAP[cp] && !fieldDireccion.value.toLowerCase().includes('madrid')) {
-          fieldDireccion.value = `${fieldDireccion.value.trim()} - ${CP_MADRID_MAP[cp]}`;
-        } else if (cp.startsWith('28') && !fieldDireccion.value.toLowerCase().includes('madrid')) {
-          fieldDireccion.value = `${fieldDireccion.value.trim()}, Madrid`;
-        }
-      }
-    });
-  }
 
   // ================= 4. BOTONES SUPERIORES Y LATERALES (ESCÁNER, MOSTRADOR, EMAIL, BLOQUEO) =================
   const btnNewPatient = document.getElementById('btn-new-patient');
@@ -1148,7 +1119,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       birthDate: birthDateInput ? birthDateInput.value : '',
       edad: fieldEdad.value,
       email: fieldEmail.value.trim(),
-      direccion: fieldDireccion.value.trim(),
       telefono: fieldTelefono.value.trim(),
       motivo: fieldMotivo.value,
       anamnesis: fieldAnamnesis.value,
@@ -1253,7 +1223,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       fieldEdad.value = p.edad || '';
     }
     fieldEmail.value = p.email || '';
-    fieldDireccion.value = p.direccion || '';
     fieldTelefono.value = p.telefono || '';
     fieldMotivo.value = p.motivo || '';
     fieldAnamnesis.value = p.anamnesis || '';
