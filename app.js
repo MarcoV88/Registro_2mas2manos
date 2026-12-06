@@ -1066,7 +1066,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  async function loadFromDrive() {
+async function loadFromDrive() {
     renderPatientList(searchInput.value);
     saveStatus.textContent = 'Sincronizando Drive...';
     try {
@@ -1081,7 +1081,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       if (Array.isArray(drivePatients)) {
-        // Si Drive devuelve pacientes, los usamos como fuente principal (más recientes arriba)
         if (drivePatients.length > 0) {
           patients = drivePatients.reverse();
           localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
@@ -1093,6 +1092,51 @@ document.addEventListener('DOMContentLoaded', async () => {
       console.error(err);
       saveStatus.textContent = '⚠️ Modo local (sin red)';
     }
+  }
+
+  function setDefaultDates() {
+    const today = new Date();
+    const yyyy = today.getFullYear();
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const dd = String(today.getDate()).padStart(2, '0');
+    fieldFecha.value = `${yyyy}-${mm}-${dd}`;
+
+    const meses = [
+      'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+      'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'
+    ];
+    fieldLopdLugar.value = 'Madrid';
+    fieldLopdDia.value = today.getDate();
+    fieldLopdMes.value = meses[today.getMonth()];
+    fieldLopdAnio.value = String(yyyy).slice(-2);
+  }
+
+  function newPatientForm() {
+    currentPatientId = null;
+    currentSessions = [];
+    renderSessionsList();
+    scannedViewer.style.display = 'none';
+    duplicateBanner.style.display = 'none';
+    if (dniBadge) dniBadge.textContent = '';
+    if (phoneBadge) phoneBadge.textContent = '';
+    if (emailBadge) emailBadge.textContent = '';
+    if (birthDateInput) birthDateInput.value = '';
+    if (nextReviewInput) nextReviewInput.value = '';
+
+    form.style.display = 'block';
+    form.reset();
+    delete fieldLopdNombre.dataset.edited;
+    bodyPad.clear();
+    bodyMarkers = [];
+    renderBodyMarkers();
+    signaturePad.clear();
+    setDefaultDates();
+    saveStatus.textContent = 'Ficha nueva';
+    renderPatientList(searchInput.value);
+    requestAnimationFrame(() => {
+      bodyPad.resize();
+      signaturePad.resize();
+    });
   }
 
 async function saveCurrentPatient() {
