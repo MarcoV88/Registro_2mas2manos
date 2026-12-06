@@ -1142,14 +1142,6 @@ async function saveCurrentPatient() {
       return;
     }
 
-    // 7. Validar opción LOPD marcada y Firma obligatoria
-    const lopdRadio = document.querySelector('input[name="lopd_comunicaciones"]:checked');
-    if (!lopdRadio) {
-      alert('❌ Marca si el paciente autoriza o no las comunicaciones en la Cara 2 (LOPD).');
-      tabBtns[1].click();
-      return;
-    }
-
     const sigData = signaturePad.toDataURL();
     if (!sigData) {
       alert('❌ La ficha no se puede guardar sin la firma del paciente en la Cara 2 (LOPD).');
@@ -1183,7 +1175,6 @@ async function saveCurrentPatient() {
       sessions: currentSessions,
       bodyDrawingData: bodyPad.toDataURL(),
       bodyMarkers: bodyMarkers,
-      lopdComunicaciones: lopdRadio.value,
       lopdNombre: fieldLopdNombre.value || nombreVal,
       lopdDni: fieldLopdDni.value.trim().toUpperCase(),
       lopdLugar: fieldLopdLugar.value,
