@@ -1142,6 +1142,7 @@ async function saveCurrentPatient() {
       return;
     }
 
+    // 7. Validar Firma obligatoria en Cara 2
     const sigData = signaturePad.toDataURL();
     if (!sigData) {
       alert('❌ La ficha no se puede guardar sin la firma del paciente en la Cara 2 (LOPD).');
@@ -1175,6 +1176,7 @@ async function saveCurrentPatient() {
       sessions: currentSessions,
       bodyDrawingData: bodyPad.toDataURL(),
       bodyMarkers: bodyMarkers,
+      lopdComunicaciones: '',
       lopdNombre: fieldLopdNombre.value || nombreVal,
       lopdDni: fieldLopdDni.value.trim().toUpperCase(),
       lopdLugar: fieldLopdLugar.value,
