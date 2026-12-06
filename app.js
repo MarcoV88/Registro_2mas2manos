@@ -19,10 +19,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   let patients = JSON.parse(localStorage.getItem(LOCAL_BACKUP_KEY)) || [];
   let currentPatientId = null;
   let activeBodyColor = '#dc2626';
-  let activeStamp = null; // Para sellos clínicos rápidos
+  let activeStamp = null;
   let bodyMarkers = [];
-  let currentSessions = []; // Historial de sesiones del paciente actual
-  let isClientSignMode = false; // Modo firma en mostrador
+  let currentSessions = [];
+  let isClientSignMode = false;
 
   // ================= 2. ESTILOS DE IMPRESIÓN PDF LIMPIO (2 PÁGINAS) =================
   const printStyle = document.createElement('style');
@@ -71,7 +71,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const fieldLopdMes = document.getElementById('lopd-mes');
   const fieldLopdAnio = document.getElementById('lopd-anio');
 
-  // ================= 3. UTILIDADES DE VALIDACIÓN (DNI, TEL, EMAIL, CP, EDAD) =================
+  // ================= 3. UTILIDADES DE VALIDACIÓN =================
   function validateSpanishDNI(dniRaw) {
     if (!dniRaw) return { valid: null, msg: '' };
     const dni = dniRaw.toUpperCase().replace(/[\s-]/g, '');
@@ -106,7 +106,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function calculateAgeFromBirthdate(birthStr) {
     if (!birthStr) return '';
-    // Si ya es un número suelto antiguo (ej. "45"), lo devuelve tal cual
     if (/^\d{1,3}$/.test(birthStr.trim())) return `${birthStr.trim()} años`;
     const birth = new Date(birthStr);
     if (isNaN(birth.getTime())) return '';
@@ -116,7 +115,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) age--;
     return age >= 0 ? `${age} años` : '';
   }
-
 
   function checkDuplicatePatient(dniVal, phoneVal) {
     const cleanDni = (dniVal || '').toUpperCase().replace(/[\s-]/g, '');
@@ -131,7 +129,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // Crear etiquetas visuales de feedback debajo de DNI, Teléfono, Email y Edad
   function attachHelperBadge(inputEl, id) {
     if (!inputEl || !inputEl.parentNode) return null;
     const badge = document.createElement('div');
@@ -148,7 +145,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   duplicateBanner.style.cssText = 'display:none;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;padding:10px 14px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:600;';
   if (form) form.insertBefore(duplicateBanner, form.firstChild);
 
-  // Transformar campo Edad para soportar Fecha de Nacimiento + cálculo automático de años
   let birthDateInput = null;
   if (fieldEdad && fieldEdad.parentNode) {
     const wrapper = document.createElement('div');
@@ -172,7 +168,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // Eventos de validación en tiempo real
   if (fieldLopdDni) {
     fieldLopdDni.addEventListener('input', () => {
       const res = validateSpanishDNI(fieldLopdDni.value);
@@ -225,21 +220,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-
-  // ================= 4. BOTONES SUPERIORES Y LATERALES (ESCÁNER, MOSTRADOR, EMAIL, BLOQUEO) =================
+  // ================= 4. BOTONES SUPERIORES Y LATERALES =================
   const btnNewPatient = document.getElementById('btn-new-patient');
-  const btnScanOpen = document.createElement('button');
-  btnScanOpen.type = 'button';
-  btnScanOpen.id = 'btn-open-scanner';
-  btnScanOpen.innerHTML = '📷 Escanear Ficha en Papel';
-  btnScanOpen.style.cssText = 'width:100%;padding:10px 12px;margin-top:8px;background:#0284c7;color:#fff;border:none;border-radius:8px;font-weight:600;font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;';
-  if (btnNewPatient && btnNewPatient.parentNode) {
-    btnNewPatient.parentNode.insertBefore(btnScanOpen, btnNewPatient.nextSibling);
+  let btnScanOpen = document.getElementById('btn-open-scanner');
+  if (!btnScanOpen) {
+    btnScanOpen = document.createElement('button');
+    btnScanOpen.type = 'button';
+    btnScanOpen.id = 'btn-open-scanner';
+    btnScanOpen.innerHTML = '📷 Escanear Ficha en Papel';
+    btnScanOpen.style.cssText = 'width:100%;padding:10px 12px;margin-top:8px;background:#0284c7;color:#fff;border:none;border-radius:8px;font-weight:600;font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;';
+    if (btnNewPatient && btnNewPatient.parentNode) {
+      btnNewPatient.parentNode.insertBefore(btnScanOpen, btnNewPatient.nextSibling);
+    }
   }
 
   const btnDelete = document.getElementById('btn-delete');
   if (btnDelete && btnDelete.parentNode) {
-    // Botón Modo Firma en Mostrador (Bloquea navegación para pasar la tablet al cliente)
     const btnClientSign = document.createElement('button');
     btnClientSign.type = 'button';
     btnClientSign.className = 'no-print';
@@ -249,7 +245,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnClientSign.addEventListener('click', enterClientSignMode);
     btnDelete.parentNode.appendChild(btnClientSign);
 
-    // Botón Bloquear Sesión
     const btnLock = document.createElement('button');
     btnLock.type = 'button';
     btnLock.className = 'no-print';
@@ -263,7 +258,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnDelete.parentNode.appendChild(btnLock);
   }
 
-  // Botón enviar LOPD por email en Cara 2
   const tabCara2 = document.getElementById('tab-cara2');
   if (tabCara2) {
     const emailLopdBar = document.createElement('div');
@@ -297,7 +291,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             lopdDia: fieldLopdDia.value,
             lopdMes: fieldLopdMes.value,
             lopdAnio: fieldLopdAnio.value,
-            lopdComunicaciones: (document.querySelector('input[name="lopd_comunicaciones"]:checked') || {}).value || '',
+            lopdComunicaciones: '',
             signatureData: signaturePad.toDataURL()
           }
         }));
@@ -315,7 +309,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-// ================= 5. MODO FIRMA EN MOSTRADOR (KIOSCO LOPD SIN BUCLE) =================
+  // ================= 5. MODO FIRMA EN MOSTRADOR (SIN BUCLE) =================
   const kioskBanner = document.createElement('div');
   kioskBanner.id = 'kiosk-banner';
   kioskBanner.style.cssText = 'display:none;background:#7c3aed;color:#fff;padding:12px 20px;justify-content:space-between;align-items:center;border-radius:10px;margin-bottom:14px;';
@@ -343,7 +337,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function showKioskUnlockOverlay() {
-    // Evitar crear dos pantallas de bloqueo a la vez
     if (document.getElementById('kiosk-unlock-overlay')) return;
 
     const overlay = document.createElement('div');
@@ -405,7 +398,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     try {
       await saveCurrentPatient();
-      // Solo mostrar pantalla de bloqueo si la ficha se guardó correctamente en Drive
       if (saveStatus.textContent.includes('Guardado')) {
         showKioskUnlockOverlay();
       }
@@ -415,7 +407,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       btnFinish.textContent = '✅ Confirmar Firma y Bloquear';
     }
   });
-  // ================= 6. HISTORIAL DE SESIONES + PRÓXIMA REVISIÓN EN CARA 1 =================
+
+  // ================= 6. HISTORIAL DE SESIONES + PRÓXIMA REVISIÓN =================
   const tabCara1 = document.getElementById('tab-cara1');
   let nextReviewInput = null;
 
@@ -534,15 +527,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderSessionsList();
   };
 
-  // ================= 7. LIENZOS DE DIBUJO CON DESHACER Y SELLOS CLÍNICOS =================
+  // ================= 7. LIENZOS DE DIBUJO CON DESHACER Y SELLOS =================
   function setupDrawingCanvas(canvasEl, getColorFn, getStampFn, lineWidth = 3) {
     if (!canvasEl) {
-      return { resize() { }, clear() { }, undo() { }, toDataURL() { return null; }, loadFromDataURL() { } };
+      return { resize() {}, clear() {}, undo() {}, toDataURL() { return null; }, loadFromDataURL() {} };
     }
     const ctx = canvasEl.getContext('2d');
     let drawing = false;
     let hasInk = false;
-    let historyStack = []; // Pila para deshacer trazos
+    let historyStack = [];
 
     function saveHistoryState() {
       if (canvasEl.width > 0 && canvasEl.height > 0) {
@@ -581,7 +574,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       const stamp = getStampFn ? getStampFn() : null;
 
       if (stamp) {
-        // Estampar icono clínico
         hasInk = true;
         ctx.font = '22px sans-serif';
         ctx.textAlign = 'center';
@@ -665,7 +657,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   const bodyPad = setupDrawingCanvas(bodyCanvasEl, () => activeBodyColor, () => activeStamp, 4);
   const signaturePad = setupDrawingCanvas(document.getElementById('signature-pad'), () => '#0f172a', null, 2.5);
 
-  // Añadir botones de Sellos Clínicos y Deshacer junto a los colores del mapa corporal
   const btnClearMarkers = document.getElementById('btn-clear-markers');
   if (btnClearMarkers && btnClearMarkers.parentNode) {
     const toolsExtra = document.createElement('div');
@@ -796,7 +787,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           </div>
         </div>
 
-        <!-- CARA 1 -->
         <div style="border:2px dashed #94a3b8;border-radius:10px;padding:12px;text-align:center;background:#f8fafc;">
           <p style="margin:0 0 8px;font-weight:600;font-size:14px;color:#1e293b;">1. Cara Delantera (Datos Clínicos)</p>
           <label style="display:inline-block;padding:9px 16px;background:#0f172a;color:#fff;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600;">
@@ -810,7 +800,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           <img id="preview-scan-front" style="display:none;max-width:100%;max-height:190px;margin:10px auto 0;border-radius:6px;border:1px solid #cbd5e1;">
         </div>
 
-        <!-- CARA 2 -->
         <div style="border:2px dashed #94a3b8;border-radius:10px;padding:12px;text-align:center;background:#f8fafc;">
           <p style="margin:0 0 8px;font-weight:600;font-size:14px;color:#1e293b;">2. Cara Trasera (LOPD y Firma)</p>
           <label style="display:inline-block;padding:9px 16px;background:#0f172a;color:#fff;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600;">
@@ -888,7 +877,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           const d = imgData.data;
           for (let i = 0; i < d.length; i += 4) {
             const avg = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-            // Aumentar contraste tipo escáner
             const val = avg > 140 ? 255 : Math.max(0, avg * 0.75);
             d[i] = d[i + 1] = d[i + 2] = val;
           }
@@ -1066,7 +1054,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-async function loadFromDrive() {
+  async function loadFromDrive() {
     renderPatientList(searchInput.value);
     saveStatus.textContent = 'Sincronizando Drive...';
     try {
@@ -1139,13 +1127,12 @@ async function loadFromDrive() {
     });
   }
 
-async function saveCurrentPatient() {
+  async function saveCurrentPatient() {
     if (scannedViewer.style.display === 'block') {
       alert('Esta es una ficha escaneada en foto (ya está guardada en Google Drive).');
       return;
     }
 
-    // 1. Validar Nombre
     const nombreVal = fieldNombre.value.trim();
     if (!nombreVal) {
       alert('❌ Falta el Nombre y Apellidos del paciente en la Cara 1.');
@@ -1154,7 +1141,6 @@ async function saveCurrentPatient() {
       return;
     }
 
-    // 2. Validar Fecha de Nacimiento / Edad
     if (birthDateInput && !birthDateInput.value && !fieldEdad.value.trim()) {
       alert('❌ Selecciona la Fecha de Nacimiento del paciente en la Cara 1.');
       tabBtns[0].click();
@@ -1162,7 +1148,6 @@ async function saveCurrentPatient() {
       return;
     }
 
-    // 3. Validar Teléfono obligatorio y correcto
     const phoneCheck = formatAndValidatePhone(fieldTelefono.value);
     if (!phoneCheck.valid) {
       alert(`❌ Teléfono incorrecto o vacío: ${phoneCheck.msg || 'Introduce 9 dígitos válidos'}`);
@@ -1172,7 +1157,6 @@ async function saveCurrentPatient() {
     }
     fieldTelefono.value = phoneCheck.formatted;
 
-    // 4. Validar Email obligatorio y correcto
     const emailVal = fieldEmail.value.trim();
     if (!emailVal || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
       alert('❌ Introduce un Email válido del paciente en la Cara 1.');
@@ -1181,7 +1165,6 @@ async function saveCurrentPatient() {
       return;
     }
 
-    // 5. Validar Motivo de consulta
     if (!fieldMotivo.value.trim()) {
       alert('❌ Indica el Motivo de la consulta en la Cara 1.');
       tabBtns[0].click();
@@ -1189,7 +1172,6 @@ async function saveCurrentPatient() {
       return;
     }
 
-    // 6. Validar DNI/NIE obligatorio y real (Módulo 23)
     const dniCheck = validateSpanishDNI(fieldLopdDni.value);
     if (!dniCheck.valid) {
       alert(`❌ DNI/NIE obligatorio o incorrecto: ${dniCheck.msg || 'Introduce un DNI/NIE válido'}`);
@@ -1198,7 +1180,6 @@ async function saveCurrentPatient() {
       return;
     }
 
-    // 7. Validar Firma obligatoria en Cara 2
     const sigData = signaturePad.toDataURL();
     if (!sigData) {
       alert('❌ La ficha no se puede guardar sin la firma del paciente en la Cara 2 (LOPD).');
@@ -1344,9 +1325,6 @@ async function saveCurrentPatient() {
     bodyMarkers = p.bodyMarkers ? [...p.bodyMarkers] : [];
     renderBodyMarkers();
 
-    document.querySelectorAll('input[name="lopd_comunicaciones"]').forEach((rad) => {
-      rad.checked = rad.value === p.lopdComunicaciones;
-    });
     fieldLopdNombre.value = p.lopdNombre || p.nombre || '';
     fieldLopdNombre.dataset.edited = 'true';
     fieldLopdDni.value = p.lopdDni || '';
@@ -1355,7 +1333,6 @@ async function saveCurrentPatient() {
     fieldLopdMes.value = p.lopdMes || '';
     fieldLopdAnio.value = p.lopdAnio || '';
 
-    // Actualizar badges de validación al cargar
     if (dniBadge) {
       const rDni = validateSpanishDNI(fieldLopdDni.value);
       dniBadge.textContent = rDni.msg;
@@ -1383,7 +1360,6 @@ async function saveCurrentPatient() {
     const patientName = patientToDelete ? patientToDelete.nombre : 'este paciente';
     const idToDelete = currentPatientId;
 
-    // Crear ventana modal de confirmación estricta
     const modal = document.createElement('div');
     modal.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.8);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;';
     modal.innerHTML = `
@@ -1410,7 +1386,6 @@ async function saveCurrentPatient() {
 
     inputConfirm.focus();
 
-    // Activar el botón rojo únicamente si escribe "ELIMINAR"
     inputConfirm.addEventListener('input', () => {
       const isMatch = inputConfirm.value.trim().toUpperCase() === 'ELIMINAR';
       btnExec.disabled = !isMatch;
