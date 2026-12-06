@@ -4,7 +4,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const LOCAL_BACKUP_KEY = '2mas2manos_cache_local';
   const SECRET_KEY_STORAGE = '2mas2manos_pin_acceso';
 
-  // 1. Verificar clave de acceso antes de mostrar nada
+  // ================= 1. CONTROL DE ACCESO =================
   let accessKey = localStorage.getItem(SECRET_KEY_STORAGE);
   if (!accessKey) {
     accessKey = prompt('🔒 Introduce la clave de acceso de la clínica 2 MAS 2 MANOS:');
@@ -19,9 +19,29 @@ document.addEventListener('DOMContentLoaded', async () => {
   let patients = JSON.parse(localStorage.getItem(LOCAL_BACKUP_KEY)) || [];
   let currentPatientId = null;
   let activeBodyColor = '#dc2626';
+  let activeStamp = null; // Para sellos clínicos rápidos
   let bodyMarkers = [];
+  let currentSessions = []; // Historial de sesiones del paciente actual
+  let isClientSignMode = false; // Modo firma en mostrador
 
-  // Referencias DOM
+  // ================= 2. ESTILOS DE IMPRESIÓN PDF LIMPIO (2 PÁGINAS) =================
+  const printStyle = document.createElement('style');
+  printStyle.textContent = `
+    @media print {
+      @page { size: A4 portrait; margin: 10mm; }
+      body { background: #fff !important; }
+      aside, .sidebar, .top-actions, .tabs-nav, #btn-open-scanner, #kiosk-banner { display: none !important; }
+      .main-content, main, #patient-form { width: 100% !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; box-shadow: none !important; }
+      .tab-panel { display: block !important; opacity: 1 !important; visibility: visible !important; }
+      #tab-cara1 { page-break-after: always; break-after: page; }
+      #tab-cara2 { page-break-before: always; break-before: page; }
+      input, textarea, select { border: 1px solid #cbd5e1 !important; background: #fff !important; }
+      .no-print { display: none !important; }
+    }
+  `;
+  document.head.appendChild(printStyle);
+
+  // ================= REFERENCIAS DOM =================
   const patientListEl = document.getElementById('patient-list');
   const patientCountEl = document.getElementById('patient-count');
   const searchInput = document.getElementById('search-input');
@@ -52,7 +72,190 @@ document.addEventListener('DOMContentLoaded', async () => {
   const fieldLopdMes = document.getElementById('lopd-mes');
   const fieldLopdAnio = document.getElementById('lopd-anio');
 
-  // ================= INYECTAR INTERFAZ DE ESCÁNER Y BLOQUEO =================
+  // ================= 3. UTILIDADES DE VALIDACIÓN (DNI, TEL, EMAIL, CP, EDAD) =================
+  function validateSpanishDNI(dniRaw) {
+    if (!dniRaw) return { valid: null, msg: '' };
+    const dni = dniRaw.toUpperCase().replace(/[\s-]/g, '');
+    const dniRegex = /^[XYZ]?\d{7,8}[A-Z]$/;
+    if (!dniRegex.test(dni)) {
+      return { valid: false, msg: '❌ Formato inválido (8 números y letra)' };
+    }
+    let numStr = dni.slice(0, -1)
+      .replace(/^X/, '0')
+      .replace(/^Y/, '1')
+      .replace(/^Z/, '2');
+    const letter = dni.slice(-1);
+    const validLetters = 'TRWAGMYFPDXBNJZSQVHLCKE';
+    const expectedLetter = validLetters[parseInt(numStr, 10) % 23];
+    if (letter !== expectedLetter) {
+      return { valid: false, msg: `❌ Letra incorrecta (debería ser ${expectedLetter})` };
+    }
+    return { valid: true, msg: '✅ DNI/NIE válido' };
+  }
+
+  function formatAndValidatePhone(phoneRaw) {
+    const digits = phoneRaw.replace(/\D/g, '');
+    if (!digits) return { formatted: '', valid: null, msg: '' };
+    const formatted = digits.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3').trim();
+    const isValid = /^[6789]\d{8}$/.test(digits);
+    return {
+      formatted,
+      valid: isValid,
+      msg: isValid ? '✅ Teléfono válido' : '❌ Debe tener 9 dígitos y empezar por 6, 7, 8 o 9'
+    };
+  }
+
+  function calculateAgeFromBirthdate(birthStr) {
+    if (!birthStr) return '';
+    // Si ya es un número suelto antiguo (ej. "45"), lo devuelve tal cual
+    if (/^\d{1,3}$/.test(birthStr.trim())) return `${birthStr.trim()} años`;
+    const birth = new Date(birthStr);
+    if (isNaN(birth.getTime())) return '';
+    const today = new Date();
+    let age = today.getFullYear() - birth.getFullYear();
+    const m = today.getMonth() - birth.getMonth();
+    if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) age--;
+    return age >= 0 ? `${age} años` : '';
+  }
+
+  const CP_MADRID_MAP = {
+    '28044': 'Madrid (Latina / Aluche)',
+    '28047': 'Madrid (Latina / Lucero)',
+    '28011': 'Madrid (Puerta del Ángel)',
+    '28024': 'Madrid (Campamento)',
+    '28025': 'Madrid (Carabanchel)',
+    '28019': 'Madrid (Carabanchel)',
+    '28054': 'Madrid (PAU Carabanchel)',
+    '28911': 'Leganés, Madrid',
+    '28912': 'Leganés, Madrid',
+    '28921': 'Alcorcón, Madrid',
+    '28922': 'Alcorcón, Madrid',
+    '28223': 'Pozuelo de Alarcón, Madrid',
+    '28660': 'Boadilla del Monte, Madrid'
+  };
+
+  function checkDuplicatePatient(dniVal, phoneVal) {
+    const cleanDni = (dniVal || '').toUpperCase().replace(/[\s-]/g, '');
+    const cleanPhone = (phoneVal || '').replace(/\D/g, '');
+    if (!cleanDni && !cleanPhone) return null;
+
+    return patients.find((p) => {
+      if (p.id === currentPatientId) return false;
+      const pDni = (p.lopdDni || '').toUpperCase().replace(/[\s-]/g, '');
+      const pPhone = (p.telefono || '').replace(/\D/g, '');
+      return (cleanDni && pDni === cleanDni) || (cleanPhone && pPhone === cleanPhone);
+    });
+  }
+
+  // Crear etiquetas visuales de feedback debajo de DNI, Teléfono, Email y Edad
+  function attachHelperBadge(inputEl, id) {
+    if (!inputEl || !inputEl.parentNode) return null;
+    const badge = document.createElement('div');
+    badge.id = id;
+    badge.style.cssText = 'font-size:12px;margin-top:4px;font-weight:600;min-height:16px;';
+    inputEl.parentNode.appendChild(badge);
+    return badge;
+  }
+
+  const dniBadge = attachHelperBadge(fieldLopdDni, 'dni-validation-badge');
+  const phoneBadge = attachHelperBadge(fieldTelefono, 'phone-validation-badge');
+  const emailBadge = attachHelperBadge(fieldEmail, 'email-validation-badge');
+  const duplicateBanner = document.createElement('div');
+  duplicateBanner.style.cssText = 'display:none;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;padding:10px 14px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:600;';
+  if (form) form.insertBefore(duplicateBanner, form.firstChild);
+
+  // Transformar campo Edad para soportar Fecha de Nacimiento + cálculo automático de años
+  let birthDateInput = null;
+  if (fieldEdad && fieldEdad.parentNode) {
+    const wrapper = document.createElement('div');
+    wrapper.style.cssText = 'display:flex;gap:6px;align-items:center;';
+    birthDateInput = document.createElement('input');
+    birthDateInput.type = 'date';
+    birthDateInput.title = 'Fecha de nacimiento';
+    birthDateInput.style.cssText = 'flex:1;padding:8px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;';
+
+    fieldEdad.readOnly = true;
+    fieldEdad.placeholder = 'Edad auto';
+    fieldEdad.style.width = '85px';
+    fieldEdad.style.background = '#f8fafc';
+
+    fieldEdad.parentNode.insertBefore(wrapper, fieldEdad);
+    wrapper.appendChild(birthDateInput);
+    wrapper.appendChild(fieldEdad);
+
+    birthDateInput.addEventListener('change', () => {
+      fieldEdad.value = calculateAgeFromBirthdate(birthDateInput.value);
+    });
+  }
+
+  // Eventos de validación en tiempo real
+  if (fieldLopdDni) {
+    fieldLopdDni.addEventListener('input', () => {
+      const res = validateSpanishDNI(fieldLopdDni.value);
+      if (dniBadge) {
+        dniBadge.textContent = res.msg;
+        dniBadge.style.color = res.valid ? '#16a34a' : '#dc2626';
+      }
+      const dup = checkDuplicatePatient(fieldLopdDni.value, fieldTelefono.value);
+      if (dup) {
+        duplicateBanner.style.display = 'block';
+        duplicateBanner.innerHTML = `⚠️ Ya existe una ficha registrada con estos datos: <strong>${dup.nombre}</strong>. <button type="button" id="btn-open-dup" style="margin-left:8px;padding:3px 8px;background:#d97706;color:#fff;border:none;border-radius:5px;cursor:pointer;">Abrir su ficha</button>`;
+        document.getElementById('btn-open-dup').onclick = () => loadPatient(dup.id);
+      } else {
+        duplicateBanner.style.display = 'none';
+      }
+    });
+  }
+
+  if (fieldTelefono) {
+    fieldTelefono.addEventListener('blur', () => {
+      const res = formatAndValidatePhone(fieldTelefono.value);
+      if (res.formatted) fieldTelefono.value = res.formatted;
+      if (phoneBadge) {
+        phoneBadge.textContent = res.msg;
+        phoneBadge.style.color = res.valid ? '#16a34a' : '#dc2626';
+      }
+      const dup = checkDuplicatePatient(fieldLopdDni.value, fieldTelefono.value);
+      if (dup) {
+        duplicateBanner.style.display = 'block';
+        duplicateBanner.innerHTML = `⚠️ Ya existe un paciente con este teléfono: <strong>${dup.nombre}</strong>. <button type="button" id="btn-open-dup" style="margin-left:8px;padding:3px 8px;background:#d97706;color:#fff;border:none;border-radius:5px;cursor:pointer;">Abrir su ficha</button>`;
+        document.getElementById('btn-open-dup').onclick = () => loadPatient(dup.id);
+      } else {
+        duplicateBanner.style.display = 'none';
+      }
+    });
+  }
+
+  if (fieldEmail) {
+    fieldEmail.addEventListener('blur', () => {
+      const val = fieldEmail.value.trim();
+      if (!val) {
+        if (emailBadge) emailBadge.textContent = '';
+        return;
+      }
+      const isValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
+      if (emailBadge) {
+        emailBadge.textContent = isValid ? '✅ Email válido' : '❌ Revisa el formato del correo';
+        emailBadge.style.color = isValid ? '#16a34a' : '#dc2626';
+      }
+    });
+  }
+
+  if (fieldDireccion) {
+    fieldDireccion.addEventListener('blur', () => {
+      const match = fieldDireccion.value.match(/\b(\d{5})\b/);
+      if (match) {
+        const cp = match[1];
+        if (CP_MADRID_MAP[cp] && !fieldDireccion.value.toLowerCase().includes('madrid')) {
+          fieldDireccion.value = `${fieldDireccion.value.trim()} - ${CP_MADRID_MAP[cp]}`;
+        } else if (cp.startsWith('28') && !fieldDireccion.value.toLowerCase().includes('madrid')) {
+          fieldDireccion.value = `${fieldDireccion.value.trim()}, Madrid`;
+        }
+      }
+    });
+  }
+
+  // ================= 4. BOTONES SUPERIORES Y LATERALES (ESCÁNER, MOSTRADOR, EMAIL, BLOQUEO) =================
   const btnNewPatient = document.getElementById('btn-new-patient');
   const btnScanOpen = document.createElement('button');
   btnScanOpen.type = 'button';
@@ -63,13 +266,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnNewPatient.parentNode.insertBefore(btnScanOpen, btnNewPatient.nextSibling);
   }
 
-  // Botón para bloquear sesión cuando se deje la tablet
   const btnDelete = document.getElementById('btn-delete');
   if (btnDelete && btnDelete.parentNode) {
+    // Botón Modo Firma en Mostrador (Bloquea navegación para pasar la tablet al cliente)
+    const btnClientSign = document.createElement('button');
+    btnClientSign.type = 'button';
+    btnClientSign.className = 'no-print';
+    btnClientSign.innerHTML = '✍️ Firma Cliente';
+    btnClientSign.title = 'Poner pantalla bloqueada en LOPD para que firme el paciente';
+    btnClientSign.style.cssText = 'padding:8px 12px;background:#7c3aed;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer;margin-left:6px;';
+    btnClientSign.addEventListener('click', enterClientSignMode);
+    btnDelete.parentNode.appendChild(btnClientSign);
+
+    // Botón Bloquear Sesión
     const btnLock = document.createElement('button');
     btnLock.type = 'button';
+    btnLock.className = 'no-print';
     btnLock.innerHTML = '🔒 Bloquear';
-    btnLock.title = 'Cerrar sesión y pedir clave de nuevo';
     btnLock.style.cssText = 'padding:8px 12px;background:#475569;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer;margin-left:6px;';
     btnLock.addEventListener('click', () => {
       localStorage.removeItem(SECRET_KEY_STORAGE);
@@ -79,223 +292,255 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnDelete.parentNode.appendChild(btnLock);
   }
 
-  // Contenedor para mostrar ficha escaneada cuando se selecciona una de la lista
-  const scannedViewer = document.createElement('div');
-  scannedViewer.id = 'scanned-viewer';
-  scannedViewer.style.cssText = 'display:none;background:#fff;padding:24px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,0.06);margin-top:16px;';
-  if (form && form.parentNode) {
-    form.parentNode.insertBefore(scannedViewer, form);
-  }
+  // Botón enviar LOPD por email en Cara 2
+  const tabCara2 = document.getElementById('tab-cara2');
+  if (tabCara2) {
+    const emailLopdBar = document.createElement('div');
+    emailLopdBar.className = 'no-print';
+    emailLopdBar.style.cssText = 'margin-top:16px;padding:12px;background:#f1f5f9;border-radius:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;';
+    emailLopdBar.innerHTML = `
+      <span style="font-size:13px;color:#334155;">¿El paciente solicita copia de su consentimiento firmado?</span>
+      <button type="button" id="btn-send-lopd-email" style="padding:8px 14px;background:#0284c7;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer;font-size:13px;">✉️ Enviar copia LOPD por Email</button>
+    `;
+    tabCara2.appendChild(emailLopdBar);
 
-  // Modal de Escaneo con Cámara
-  const scanModal = document.createElement('div');
-  scanModal.id = 'scan-modal';
-  scanModal.style.cssText = 'display:none;position:fixed;inset:0;background:rgba(15,23,42,0.75);z-index:9999;align-items:center;justify-content:center;padding:16px;';
-  scanModal.innerHTML = `
-    <div style="background:#fff;border-radius:14px;max-width:540px;width:100%;max-height:92vh;overflow-y:auto;padding:22px;box-shadow:0 20px 25px -5px rgba(0,0,0,0.2);">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-        <h3 style="margin:0;font-size:18px;color:#0f172a;">📷 Escanear Ficha Física</h3>
-        <button type="button" id="btn-close-scan" style="background:none;border:none;font-size:22px;cursor:pointer;color:#64748b;">×</button>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:12px;">
-        <div>
-          <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px;color:#334155;">Nombre y Apellidos del Paciente *</label>
-          <input type="text" id="scan-nombre" placeholder="Ej: María García López" style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:15px;">
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-          <div>
-            <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px;color:#334155;">Teléfono (opcional)</label>
-            <input type="tel" id="scan-telefono" placeholder="600 000 000" style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;">
-          </div>
-          <div>
-            <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px;color:#334155;">DNI (opcional)</label>
-            <input type="text" id="scan-dni" placeholder="12345678A" style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;">
-          </div>
-        </div>
-
-        <div style="border:2px dashed #94a3b8;border-radius:10px;padding:12px;text-align:center;background:#f8fafc;">
-          <p style="margin:0 0 8px;font-weight:600;font-size:14px;color:#1e293b;">1. Cara Delantera (Datos y Cuerpo)</p>
-          <label style="display:inline-block;padding:10px 16px;background:#0f172a;color:#fff;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600;">
-            📸 Hacer Foto Cara 1
-            <input type="file" id="input-scan-front" accept="image/*" capture="environment" style="display:none;">
-          </label>
-          <img id="preview-scan-front" style="display:none;max-width:100%;max-height:180px;margin:10px auto 0;border-radius:6px;border:1px solid #cbd5e1;">
-        </div>
-
-        <div style="border:2px dashed #94a3b8;border-radius:10px;padding:12px;text-align:center;background:#f8fafc;">
-          <p style="margin:0 0 8px;font-weight:600;font-size:14px;color:#1e293b;">2. Cara Trasera (LOPD y Firma)</p>
-          <label style="display:inline-block;padding:10px 16px;background:#0f172a;color:#fff;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600;">
-            📸 Hacer Foto Cara 2
-            <input type="file" id="input-scan-back" accept="image/*" capture="environment" style="display:none;">
-          </label>
-          <img id="preview-scan-back" style="display:none;max-width:100%;max-height:180px;margin:10px auto 0;border-radius:6px;border:1px solid #cbd5e1;">
-        </div>
-
-        <div id="scan-status-msg" style="font-size:13px;color:#0284c7;text-align:center;font-weight:600;"></div>
-
-        <button type="button" id="btn-save-scan" style="width:100%;padding:12px;background:#16a34a;color:#fff;border:none;border-radius:8px;font-weight:700;font-size:15px;cursor:pointer;margin-top:4px;">
-          💾 Guardar Ficha Escaneada en Drive
-        </button>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(scanModal);
-
-  let scanFrontBase64 = null;
-  let scanBackBase64 = null;
-
-  // Comprimir foto de cámara para que sea nítida y suba en 1 segundo
-  function compressCameraImage(file) {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const MAX_WIDTH = 1400;
-          let width = img.width;
-          let height = img.height;
-          if (width > MAX_WIDTH) {
-            height = Math.round((height * MAX_WIDTH) / width);
-            width = MAX_WIDTH;
+    document.getElementById('btn-send-lopd-email').addEventListener('click', async () => {
+      const emailDestino = fieldEmail.value.trim();
+      if (!emailDestino) {
+        alert('Introduce primero el Email del paciente en la Cara 1 y guarda la ficha.');
+        return;
+      }
+      if (!confirm(`¿Enviar copia del consentimiento LOPD al correo ${emailDestino}?`)) return;
+      saveStatus.textContent = 'Enviando correo...';
+      try {
+        const formData = new URLSearchParams();
+        formData.append('payload', JSON.stringify({
+          key: accessKey,
+          action: 'send_lopd_email',
+          patient: {
+            id: currentPatientId,
+            nombre: fieldNombre.value,
+            email: emailDestino,
+            lopdNombre: fieldLopdNombre.value,
+            lopdDni: fieldLopdDni.value,
+            lopdDia: fieldLopdDia.value,
+            lopdMes: fieldLopdMes.value,
+            lopdAnio: fieldLopdAnio.value,
+            lopdComunicaciones: (document.querySelector('input[name="lopd_comunicaciones"]:checked') || {}).value || '',
+            signatureData: signaturePad.toDataURL()
           }
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL('image/jpeg', 0.78));
-        };
-        img.src = e.target.result;
-      };
-      reader.readAsDataURL(file);
+        }));
+        const res = await fetch(GOOGLE_DRIVE_URL, { method: 'POST', body: formData });
+        const result = await res.json();
+        if (result.status === 'email_sent') {
+          saveStatus.textContent = '✉️ Email LOPD enviado';
+          alert('Copia LOPD enviada correctamente a ' + emailDestino);
+        } else {
+          alert('Error al enviar email: ' + (result.message || 'Verifica el correo'));
+        }
+      } catch (e) {
+        alert('Error de red al enviar correo.');
+      }
     });
   }
 
-  document.getElementById('input-scan-front').addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    document.getElementById('scan-status-msg').textContent = 'Procesando foto Cara 1...';
-    scanFrontBase64 = await compressCameraImage(file);
-    const prev = document.getElementById('preview-scan-front');
-    prev.src = scanFrontBase64;
-    prev.style.display = 'block';
-    document.getElementById('scan-status-msg').textContent = '';
-  });
+  // ================= 5. MODO FIRMA EN MOSTRADOR (KIOSCO LOPD) =================
+  const kioskBanner = document.createElement('div');
+  kioskBanner.id = 'kiosk-banner';
+  kioskBanner.style.cssText = 'display:none;background:#7c3aed;color:#fff;padding:12px 20px;justify-content:space-between;align-items:center;border-radius:10px;margin-bottom:14px;';
+  kioskBanner.innerHTML = `
+    <div><strong>✍️ MODO FIRMA DE PACIENTE</strong> — Revisa los datos LOPD, firma abajo y pulsa Confirmar.</div>
+    <button type="button" id="btn-finish-kiosk" style="padding:8px 16px;background:#16a34a;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;">✅ Confirmar Firma y Bloquear</button>
+  `;
+  if (form && form.parentNode) form.parentNode.insertBefore(kioskBanner, form);
 
-  document.getElementById('input-scan-back').addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    document.getElementById('scan-status-msg').textContent = 'Procesando foto Cara 2...';
-    scanBackBase64 = await compressCameraImage(file);
-    const prev = document.getElementById('preview-scan-back');
-    prev.src = scanBackBase64;
-    prev.style.display = 'block';
-    document.getElementById('scan-status-msg').textContent = '';
-  });
-
-  btnScanOpen.addEventListener('click', () => {
-    document.getElementById('scan-nombre').value = '';
-    document.getElementById('scan-telefono').value = '';
-    document.getElementById('scan-dni').value = '';
-    document.getElementById('input-scan-front').value = '';
-    document.getElementById('input-scan-back').value = '';
-    document.getElementById('preview-scan-front').style.display = 'none';
-    document.getElementById('preview-scan-back').style.display = 'none';
-    document.getElementById('scan-status-msg').textContent = '';
-    scanFrontBase64 = null;
-    scanBackBase64 = null;
-    scanModal.style.display = 'flex';
-  });
-
-  document.getElementById('btn-close-scan').addEventListener('click', () => {
-    scanModal.style.display = 'none';
-  });
-
-  document.getElementById('btn-save-scan').addEventListener('click', async () => {
-    const nombre = document.getElementById('scan-nombre').value.trim();
-    if (!nombre) {
-      alert('Escribe al menos el Nombre del paciente.');
+  function enterClientSignMode() {
+    if (!fieldNombre.value.trim()) {
+      alert('Introduce primero el nombre del paciente antes de pasarle la tablet.');
       return;
     }
-    if (!scanFrontBase64 && !scanBackBase64) {
-      alert('Haz al menos una foto de la ficha antes de guardar.');
-      return;
+    isClientSignMode = true;
+    // Ocultar barra lateral y botones de gestión
+    const sidebar = document.querySelector('aside') || document.querySelector('.sidebar');
+    if (sidebar) sidebar.style.display = 'none';
+    document.querySelectorAll('.top-actions, .tabs-nav').forEach(el => el.style.display = 'none');
+
+    // Cambiar directamente a Cara 2 (LOPD)
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    const tab2 = document.getElementById('tab-cara2');
+    if (tab2) tab2.classList.add('active');
+    kioskBanner.style.display = 'flex';
+    requestAnimationFrame(() => signaturePad.resize());
+  }
+
+  document.getElementById('btn-finish-kiosk').addEventListener('click', async () => {
+    await saveCurrentPatient();
+    alert('¡Gracias! Firma registrada correctamente. Devuelve la tablet al especialista.');
+    // Exigir clave de nuevo para salir del modo mostrador
+    const pin = prompt('🔒 Introduce la clave de la clínica para volver al panel completo:');
+    if (pin && pin.trim() === accessKey) {
+      isClientSignMode = false;
+      const sidebar = document.querySelector('aside') || document.querySelector('.sidebar');
+      if (sidebar) sidebar.style.display = '';
+      document.querySelectorAll('.top-actions, .tabs-nav').forEach(el => el.style.display = '');
+      kioskBanner.style.display = 'none';
+    } else {
+      localStorage.removeItem(SECRET_KEY_STORAGE);
+      location.reload();
     }
+  });
 
-    const btnSaveScan = document.getElementById('btn-save-scan');
-    const statusMsg = document.getElementById('scan-status-msg');
-    btnSaveScan.disabled = true;
-    statusMsg.textContent = 'Subiendo fotos a Google Drive... (tarda 2-3 segundos)';
+  // ================= 6. HISTORIAL DE SESIONES + PRÓXIMA REVISIÓN EN CARA 1 =================
+  const tabCara1 = document.getElementById('tab-cara1');
+  let nextReviewInput = null;
 
-    const today = new Date().toISOString().slice(0, 10);
-    const scannedPatient = {
-      id: Date.now().toString(),
-      isScanned: true,
-      nombre: nombre,
-      fecha: today,
-      telefono: document.getElementById('scan-telefono').value.trim(),
-      lopdDni: document.getElementById('scan-dni').value.trim(),
-      scanFrontUrl: scanFrontBase64,
-      scanBackUrl: scanBackBase64,
-      updatedAt: new Date().toISOString()
-    };
+  if (tabCara1) {
+    const sessionsBox = document.createElement('div');
+    sessionsBox.style.cssText = 'margin-top:20px;padding:18px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;';
+    sessionsBox.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <h3 style="margin:0;font-size:16px;color:#0f172a;">📋 Historial de Sesiones y Evolución</h3>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label style="font-size:13px;font-weight:600;color:#334155;">📅 Próxima revisión:</label>
+          <input type="date" id="next-review-date" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;">
+        </div>
+      </div>
 
-    try {
-      const formData = new URLSearchParams();
-      formData.append('payload', JSON.stringify({ key: accessKey, action: 'save', patient: scannedPatient }));
+      <div class="no-print" style="background:#fff;padding:14px;border-radius:8px;border:1px solid #cbd5e1;margin-bottom:14px;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:10px;margin-bottom:10px;">
+          <div>
+            <label style="display:block;font-size:12px;font-weight:600;color:#475569;">Fecha Sesión</label>
+            <input type="date" id="sess-date" style="width:100%;padding:7px;border:1px solid #cbd5e1;border-radius:6px;">
+          </div>
+          <div>
+            <label style="display:block;font-size:12px;font-weight:600;color:#475569;">Dolor Inicial (EVA 1-10)</label>
+            <select id="sess-pain-start" style="width:100%;padding:7px;border:1px solid #cbd5e1;border-radius:6px;">
+              <option value="">Seleccionar...</option>
+              <option value="1">1 - Muy leve (Verde)</option>
+              <option value="2">2 - Leve</option>
+              <option value="3">3 - Moderado bajo</option>
+              <option value="4">4 - Moderado</option>
+              <option value="5">5 - Medio (Amarillo)</option>
+              <option value="6">6 - Molesto</option>
+              <option value="7">7 - Intenso (Naranja)</option>
+              <option value="8">8 - Muy intenso</option>
+              <option value="9">9 - Severo (Rojo)</option>
+              <option value="10">10 - Insoportable</option>
+            </select>
+          </div>
+          <div>
+            <label style="display:block;font-size:12px;font-weight:600;color:#475569;">Dolor Final (EVA 1-10)</label>
+            <select id="sess-pain-end" style="width:100%;padding:7px;border:1px solid #cbd5e1;border-radius:6px;">
+              <option value="">Seleccionar...</option>
+              <option value="0">0 - Sin dolor</option>
+              <option value="1">1 - Muy leve</option>
+              <option value="2">2 - Leve</option>
+              <option value="3">3 - Moderado bajo</option>
+              <option value="4">4 - Moderado</option>
+              <option value="5">5 - Medio</option>
+              <option value="6">6 - Molesto</option>
+              <option value="7">7 - Intenso</option>
+              <option value="8">8 - Muy intenso</option>
+              <option value="9">9 - Severo</option>
+              <option value="10">10 - Insoportable</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-bottom:10px;">
+          <label style="display:block;font-size:12px;font-weight:600;color:#475569;">Técnica aplicada y evolución de la sesión</label>
+          <textarea id="sess-notes" rows="2" placeholder="Ej: Descarga lumbar + osteopatía L4-L5. Mejora movilidad..." style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;"></textarea>
+        </div>
+        <button type="button" id="btn-add-session" style="padding:8px 14px;background:#0f172a;color:#fff;border:none;border-radius:6px;font-weight:600;font-size:13px;cursor:pointer;">+ Añadir Sesión al Historial</button>
+      </div>
 
-      const res = await fetch(GOOGLE_DRIVE_URL, {
-        method: 'POST',
-        body: formData
-      });
-      const result = await res.json();
+      <div id="sessions-list-container" style="display:flex;flex-direction:column;gap:8px;"></div>
+    `;
+    tabCara1.appendChild(sessionsBox);
+    nextReviewInput = document.getElementById('next-review-date');
+    document.getElementById('sess-date').value = new Date().toISOString().slice(0, 10);
 
-      if (result.status === 'ok') {
-        const savedObj = result.patient || scannedPatient;
-        patients.unshift(savedObj);
-        localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
-        renderPatientList(searchInput.value);
-        scanModal.style.display = 'none';
-        loadPatient(savedObj.id);
-        saveStatus.textContent = '✓ Ficha escaneada guardada';
-      } else {
-        alert('Error al guardar: ' + (result.message || 'Clave incorrecta'));
+    document.getElementById('btn-add-session').addEventListener('click', () => {
+      const notes = document.getElementById('sess-notes').value.trim();
+      const sDate = document.getElementById('sess-date').value;
+      const pStart = document.getElementById('sess-pain-start').value;
+      const pEnd = document.getElementById('sess-pain-end').value;
+      if (!notes && !pStart) {
+        alert('Escribe alguna nota de la sesión o selecciona el nivel de dolor.');
+        return;
       }
-    } catch (err) {
-      console.error(err);
-      alert('Error de conexión al subir las fotos.');
-    } finally {
-      btnSaveScan.disabled = false;
-      statusMsg.textContent = '';
-    }
-  });
+      currentSessions.unshift({
+        id: Date.now().toString(),
+        date: sDate || new Date().toISOString().slice(0, 10),
+        painStart: pStart,
+        painEnd: pEnd,
+        notes: notes
+      });
+      document.getElementById('sess-notes').value = '';
+      document.getElementById('sess-pain-start').value = '';
+      document.getElementById('sess-pain-end').value = '';
+      renderSessionsList();
+    });
+  }
 
-  // ================= UTILIDAD LIENZOS (FIRMA Y CUERPO) =================
-  function setupDrawingCanvas(canvasEl, getColorFn, lineWidth = 3) {
+  function renderSessionsList() {
+    const container = document.getElementById('sessions-list-container');
+    if (!container) return;
+    if (currentSessions.length === 0) {
+      container.innerHTML = '<p style="margin:0;font-size:13px;color:#64748b;">Aún no hay sesiones individuales registradas para este paciente.</p>';
+      return;
+    }
+    container.innerHTML = currentSessions.map((s, idx) => `
+      <div style="background:#fff;padding:10px 12px;border-radius:6px;border-left:4px solid #0284c7;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+        <div>
+          <div style="font-size:12px;font-weight:700;color:#0f172a;">
+            📅 ${s.date} 
+            ${s.painStart ? `<span style="margin-left:8px;background:#fee2e2;color:#991b1b;padding:2px 6px;border-radius:4px;">Dolor inicio: ${s.painStart}/10</span>` : ''}
+            ${s.painEnd ? `<span style="margin-left:6px;background:#dcfce7;color:#166534;padding:2px 6px;border-radius:4px;">Dolor fin: ${s.painEnd}/10</span>` : ''}
+          </div>
+          <p style="margin:4px 0 0;font-size:13px;color:#334155;">${s.notes || ''}</p>
+        </div>
+        <button type="button" class="no-print" onclick="window.removeSessionItem(${idx})" style="background:none;border:none;color:#ef4444;cursor:pointer;font-size:14px;" title="Eliminar sesión">✕</button>
+      </div>
+    `).join('');
+  }
+
+  window.removeSessionItem = (idx) => {
+    currentSessions.splice(idx, 1);
+    renderSessionsList();
+  };
+
+  // ================= 7. LIENZOS DE DIBUJO CON DESHACER Y SELLOS CLÍNICOS =================
+  function setupDrawingCanvas(canvasEl, getColorFn, getStampFn, lineWidth = 3) {
     if (!canvasEl) {
-      return { resize() {}, clear() {}, toDataURL() { return null; }, loadFromDataURL() {} };
+      return { resize() { }, clear() { }, undo() { }, toDataURL() { return null; }, loadFromDataURL() { } };
     }
     const ctx = canvasEl.getContext('2d');
     let drawing = false;
     let hasInk = false;
-    let savedImage = null;
+    let historyStack = []; // Pila para deshacer trazos
+
+    function saveHistoryState() {
+      if (canvasEl.width > 0 && canvasEl.height > 0) {
+        historyStack.push(canvasEl.toDataURL('image/png'));
+        if (historyStack.length > 25) historyStack.shift();
+      }
+    }
 
     function resize() {
       const rect = canvasEl.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
 
-      if (hasInk) savedImage = canvasEl.toDataURL('image/png');
-
+      const lastImg = historyStack.length > 0 ? historyStack[historyStack.length - 1] : null;
       canvasEl.width = rect.width;
       canvasEl.height = rect.height;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.lineWidth = lineWidth;
 
-      if (savedImage) {
+      if (lastImg) {
         const img = new Image();
         img.onload = () => ctx.drawImage(img, 0, 0, canvasEl.width, canvasEl.height);
-        img.src = savedImage;
+        img.src = lastImg;
       }
     }
 
@@ -306,10 +551,24 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     canvasEl.addEventListener('pointerdown', (e) => {
       if (canvasEl.width === 0) resize();
+      saveHistoryState();
+      const pos = getCoords(e);
+      const stamp = getStampFn ? getStampFn() : null;
+
+      if (stamp) {
+        // Estampar icono clínico
+        hasInk = true;
+        ctx.font = '22px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(stamp, pos.x, pos.y);
+        saveHistoryState();
+        return;
+      }
+
       canvasEl.setPointerCapture(e.pointerId);
       drawing = true;
       hasInk = true;
-      const pos = getCoords(e);
       ctx.strokeStyle = getColorFn();
       ctx.lineWidth = lineWidth;
       ctx.beginPath();
@@ -331,7 +590,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (canvasEl.hasPointerCapture(e.pointerId)) {
         canvasEl.releasePointerCapture(e.pointerId);
       }
-      savedImage = canvasEl.toDataURL('image/png');
+      saveHistoryState();
     }
 
     canvasEl.addEventListener('pointerup', endStroke);
@@ -342,15 +601,27 @@ document.addEventListener('DOMContentLoaded', async () => {
       clear() {
         ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
         hasInk = false;
-        savedImage = null;
+        historyStack = [];
+      },
+      undo() {
+        if (historyStack.length <= 1) {
+          this.clear();
+          return;
+        }
+        historyStack.pop();
+        const prevData = historyStack[historyStack.length - 1];
+        ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+        const img = new Image();
+        img.onload = () => ctx.drawImage(img, 0, 0, canvasEl.width, canvasEl.height);
+        img.src = prevData;
       },
       toDataURL() {
-        return hasInk ? canvasEl.toDataURL('image/jpeg', 0.6) : null;
+        return hasInk ? canvasEl.toDataURL('image/jpeg', 0.65) : null;
       },
       loadFromDataURL(dataUrl) {
         this.clear();
         if (!dataUrl) return;
-        savedImage = dataUrl;
+        historyStack = [dataUrl];
         hasInk = true;
         resize();
         const img = new Image();
@@ -366,11 +637,51 @@ document.addEventListener('DOMContentLoaded', async () => {
   const markersLayerEl = document.getElementById('markers-layer');
   const bodyMapContainerEl = document.getElementById('body-map-container');
 
-  const bodyPad = setupDrawingCanvas(bodyCanvasEl, () => activeBodyColor, 4);
-  const signaturePad = setupDrawingCanvas(document.getElementById('signature-pad'), () => '#0f172a', 2.5);
+  const bodyPad = setupDrawingCanvas(bodyCanvasEl, () => activeBodyColor, () => activeStamp, 4);
+  const signaturePad = setupDrawingCanvas(document.getElementById('signature-pad'), () => '#0f172a', null, 2.5);
+
+  // Añadir botones de Sellos Clínicos y Deshacer junto a los colores del mapa corporal
+  const btnClearMarkers = document.getElementById('btn-clear-markers');
+  if (btnClearMarkers && btnClearMarkers.parentNode) {
+    const toolsExtra = document.createElement('div');
+    toolsExtra.className = 'no-print';
+    toolsExtra.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center;';
+    toolsExtra.innerHTML = `
+      <span style="font-size:12px;font-weight:600;color:#475569;">Sellos:</span>
+      <button type="button" class="stamp-btn" data-stamp="🔥" style="padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;">🔥 Inflamación</button>
+      <button type="button" class="stamp-btn" data-stamp="⚡" style="padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;">⚡ Dolor</button>
+      <button type="button" class="stamp-btn" data-stamp="🧊" style="padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;">🧊 Contractura</button>
+      <button type="button" class="stamp-btn" data-stamp="📍" style="padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;">📍 Punción</button>
+      <button type="button" id="btn-undo-body" style="padding:4px 10px;border:1px solid #94a3b8;border-radius:6px;background:#f1f5f9;font-weight:600;cursor:pointer;margin-left:auto;">↩️ Deshacer</button>
+    `;
+    btnClearMarkers.parentNode.appendChild(toolsExtra);
+
+    toolsExtra.querySelectorAll('.stamp-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const already = btn.dataset.stamp === activeStamp;
+        toolsExtra.querySelectorAll('.stamp-btn').forEach(b => b.style.background = '#fff');
+        if (already) {
+          activeStamp = null;
+        } else {
+          activeStamp = btn.dataset.stamp;
+          btn.style.background = '#e0f2fe';
+        }
+      });
+    });
+
+    document.getElementById('btn-undo-body').addEventListener('click', () => {
+      bodyPad.undo();
+      if (bodyMarkers.length > 0) {
+        bodyMarkers.pop();
+        renderBodyMarkers();
+      }
+    });
+  }
 
   document.querySelectorAll('.marker-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
+      activeStamp = null;
+      document.querySelectorAll('.stamp-btn').forEach(b => b.style.background = '#fff');
       document.querySelectorAll('.marker-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       activeBodyColor = btn.dataset.color;
@@ -388,7 +699,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       bodyMarkers.push({
         x: ((e.clientX - rect.left) / rect.width) * 100,
         y: ((e.clientY - rect.top) / rect.height) * 100,
-        color: activeBodyColor
+        color: activeBodyColor,
+        stamp: activeStamp
       });
       renderBodyMarkers();
     });
@@ -402,13 +714,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       dot.className = 'body-marker';
       dot.style.left = `${m.x}%`;
       dot.style.top = `${m.y}%`;
-      dot.style.backgroundColor = m.color;
+      if (m.stamp) {
+        dot.textContent = m.stamp;
+        dot.style.background = 'transparent';
+        dot.style.fontSize = '18px';
+      } else {
+        dot.style.backgroundColor = m.color;
+      }
       dot.dataset.index = index;
       markersLayerEl.appendChild(dot);
     });
   }
 
-  const btnClearMarkers = document.getElementById('btn-clear-markers');
   if (btnClearMarkers) {
     btnClearMarkers.addEventListener('click', () => {
       bodyPad.clear();
@@ -422,7 +739,274 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnClearSignature.addEventListener('click', () => signaturePad.clear());
   }
 
-  // ================= PESTAÑAS =================
+  // ================= 8. ESCÁNER AVANZADO (LOTE, CONTRASTE B/N, ROTAR 90°, OCR) =================
+  const scannedViewer = document.createElement('div');
+  scannedViewer.id = 'scanned-viewer';
+  scannedViewer.style.cssText = 'display:none;background:#fff;padding:24px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,0.06);margin-top:16px;';
+  if (form && form.parentNode) form.parentNode.insertBefore(scannedViewer, form);
+
+  const scanModal = document.createElement('div');
+  scanModal.id = 'scan-modal';
+  scanModal.style.cssText = 'display:none;position:fixed;inset:0;background:rgba(15,23,42,0.8);z-index:9999;align-items:center;justify-content:center;padding:12px;';
+  scanModal.innerHTML = `
+    <div style="background:#fff;border-radius:14px;max-width:580px;width:100%;max-height:94vh;overflow-y:auto;padding:20px;box-shadow:0 20px 25px -5px rgba(0,0,0,0.25);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <h3 style="margin:0;font-size:18px;color:#0f172a;">📷 Escáner Rápido de Fichas Físicas</h3>
+        <button type="button" id="btn-close-scan" style="background:none;border:none;font-size:24px;cursor:pointer;color:#64748b;">×</button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div>
+          <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px;color:#334155;">Nombre y Apellidos del Paciente *</label>
+          <input type="text" id="scan-nombre" placeholder="Ej: María García López" style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:15px;">
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div>
+            <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px;color:#334155;">Teléfono (opcional)</label>
+            <input type="tel" id="scan-telefono" placeholder="600 000 000" style="width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;">
+          </div>
+          <div>
+            <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px;color:#334155;">DNI/NIE (opcional)</label>
+            <input type="text" id="scan-dni" placeholder="12345678A" style="width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;">
+          </div>
+        </div>
+
+        <!-- CARA 1 -->
+        <div style="border:2px dashed #94a3b8;border-radius:10px;padding:12px;text-align:center;background:#f8fafc;">
+          <p style="margin:0 0 8px;font-weight:600;font-size:14px;color:#1e293b;">1. Cara Delantera (Datos Clínicos)</p>
+          <label style="display:inline-block;padding:9px 16px;background:#0f172a;color:#fff;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600;">
+            📸 Hacer Foto Cara 1
+            <input type="file" id="input-scan-front" accept="image/*" capture="environment" style="display:none;">
+          </label>
+          <div id="controls-front" style="display:none;margin-top:8px;gap:8px;justify-content:center;">
+            <button type="button" id="btn-rotate-front" style="padding:5px 10px;background:#e2e8f0;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;">🔄 Rotar 90°</button>
+            <button type="button" id="btn-bw-front" style="padding:5px 10px;background:#e2e8f0;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;"> contrastes B/N</button>
+          </div>
+          <img id="preview-scan-front" style="display:none;max-width:100%;max-height:190px;margin:10px auto 0;border-radius:6px;border:1px solid #cbd5e1;">
+        </div>
+
+        <!-- CARA 2 -->
+        <div style="border:2px dashed #94a3b8;border-radius:10px;padding:12px;text-align:center;background:#f8fafc;">
+          <p style="margin:0 0 8px;font-weight:600;font-size:14px;color:#1e293b;">2. Cara Trasera (LOPD y Firma)</p>
+          <label style="display:inline-block;padding:9px 16px;background:#0f172a;color:#fff;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600;">
+            📸 Hacer Foto Cara 2
+            <input type="file" id="input-scan-back" accept="image/*" capture="environment" style="display:none;">
+          </label>
+          <div id="controls-back" style="display:none;margin-top:8px;gap:8px;justify-content:center;">
+            <button type="button" id="btn-rotate-back" style="padding:5px 10px;background:#e2e8f0;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;">🔄 Rotar 90°</button>
+            <button type="button" id="btn-bw-back" style="padding:5px 10px;background:#e2e8f0;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;"> contrastes B/N</button>
+          </div>
+          <img id="preview-scan-back" style="display:none;max-width:100%;max-height:190px;margin:10px auto 0;border-radius:6px;border:1px solid #cbd5e1;">
+        </div>
+
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:#0369a1;background:#e0f2fe;padding:8px 12px;border-radius:8px;cursor:pointer;">
+          <input type="checkbox" id="chk-batch-mode" checked>
+          Modo Ráfaga: mantener ventana abierta para escanear la siguiente ficha
+        </label>
+
+        <div id="scan-status-msg" style="font-size:13px;color:#0284c7;text-align:center;font-weight:600;"></div>
+
+        <button type="button" id="btn-save-scan" style="width:100%;padding:12px;background:#16a34a;color:#fff;border:none;border-radius:8px;font-weight:700;font-size:15px;cursor:pointer;">
+          💾 Guardar Ficha Escaneada en Drive
+        </button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(scanModal);
+
+  let scanFrontBase64 = null;
+  let scanBackBase64 = null;
+
+  function processCameraImage(file) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const MAX_WIDTH = 1400;
+          let width = img.width;
+          let height = img.height;
+          if (width > MAX_WIDTH) {
+            height = Math.round((height * MAX_WIDTH) / width);
+            width = MAX_WIDTH;
+          }
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', 0.8));
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function transformImageBase64(base64, mode) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (mode === 'rotate') {
+          canvas.width = img.height;
+          canvas.height = img.width;
+          ctx.translate(canvas.width / 2, canvas.height / 2);
+          ctx.rotate((90 * Math.PI) / 180);
+          ctx.drawImage(img, -img.width / 2, -img.height / 2);
+        } else if (mode === 'bw') {
+          canvas.width = img.width;
+          canvas.height = img.height;
+          ctx.drawImage(img, 0, 0);
+          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const d = imgData.data;
+          for (let i = 0; i < d.length; i += 4) {
+            const avg = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+            // Aumentar contraste tipo escáner
+            const val = avg > 140 ? 255 : Math.max(0, avg * 0.75);
+            d[i] = d[i + 1] = d[i + 2] = val;
+          }
+          ctx.putImageData(imgData, 0, 0);
+        }
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = base64;
+    });
+  }
+
+  document.getElementById('input-scan-front').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    scanFrontBase64 = await processCameraImage(file);
+    const prev = document.getElementById('preview-scan-front');
+    prev.src = scanFrontBase64;
+    prev.style.display = 'block';
+    document.getElementById('controls-front').style.display = 'flex';
+  });
+
+  document.getElementById('input-scan-back').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    scanBackBase64 = await processCameraImage(file);
+    const prev = document.getElementById('preview-scan-back');
+    prev.src = scanBackBase64;
+    prev.style.display = 'block';
+    document.getElementById('controls-back').style.display = 'flex';
+  });
+
+  document.getElementById('btn-rotate-front').addEventListener('click', async () => {
+    if (!scanFrontBase64) return;
+    scanFrontBase64 = await transformImageBase64(scanFrontBase64, 'rotate');
+    document.getElementById('preview-scan-front').src = scanFrontBase64;
+  });
+
+  document.getElementById('btn-bw-front').addEventListener('click', async () => {
+    if (!scanFrontBase64) return;
+    scanFrontBase64 = await transformImageBase64(scanFrontBase64, 'bw');
+    document.getElementById('preview-scan-front').src = scanFrontBase64;
+  });
+
+  document.getElementById('btn-rotate-back').addEventListener('click', async () => {
+    if (!scanBackBase64) return;
+    scanBackBase64 = await transformImageBase64(scanBackBase64, 'rotate');
+    document.getElementById('preview-scan-back').src = scanBackBase64;
+  });
+
+  document.getElementById('btn-bw-back').addEventListener('click', async () => {
+    if (!scanBackBase64) return;
+    scanBackBase64 = await transformImageBase64(scanBackBase64, 'bw');
+    document.getElementById('preview-scan-back').src = scanBackBase64;
+  });
+
+  function resetScanModalFields() {
+    document.getElementById('scan-nombre').value = '';
+    document.getElementById('scan-telefono').value = '';
+    document.getElementById('scan-dni').value = '';
+    document.getElementById('input-scan-front').value = '';
+    document.getElementById('input-scan-back').value = '';
+    document.getElementById('preview-scan-front').style.display = 'none';
+    document.getElementById('preview-scan-back').style.display = 'none';
+    document.getElementById('controls-front').style.display = 'none';
+    document.getElementById('controls-back').style.display = 'none';
+    scanFrontBase64 = null;
+    scanBackBase64 = null;
+  }
+
+  btnScanOpen.addEventListener('click', () => {
+    resetScanModalFields();
+    document.getElementById('scan-status-msg').textContent = '';
+    scanModal.style.display = 'flex';
+  });
+
+  document.getElementById('btn-close-scan').addEventListener('click', () => {
+    scanModal.style.display = 'none';
+  });
+
+  document.getElementById('btn-save-scan').addEventListener('click', async () => {
+    const nombre = document.getElementById('scan-nombre').value.trim();
+    if (!nombre) {
+      alert('Escribe al menos el Nombre del paciente.');
+      return;
+    }
+    if (!scanFrontBase64 && !scanBackBase64) {
+      alert('Haz al menos una foto de la ficha antes de guardar.');
+      return;
+    }
+
+    const btnSaveScan = document.getElementById('btn-save-scan');
+    const statusMsg = document.getElementById('scan-status-msg');
+    btnSaveScan.disabled = true;
+    statusMsg.textContent = 'Subiendo fotos y ejecutando OCR en Drive...';
+
+    const today = new Date().toISOString().slice(0, 10);
+    const scannedPatient = {
+      id: Date.now().toString(),
+      isScanned: true,
+      nombre: nombre,
+      fecha: today,
+      telefono: document.getElementById('scan-telefono').value.trim(),
+      lopdDni: document.getElementById('scan-dni').value.trim(),
+      scanFrontUrl: scanFrontBase64,
+      scanBackUrl: scanBackBase64,
+      updatedAt: new Date().toISOString()
+    };
+
+    try {
+      const formData = new URLSearchParams();
+      formData.append('payload', JSON.stringify({ key: accessKey, action: 'save', patient: scannedPatient }));
+
+      const res = await fetch(GOOGLE_DRIVE_URL, { method: 'POST', body: formData });
+      const result = await res.json();
+
+      if (result.status === 'ok') {
+        const savedObj = result.patient || scannedPatient;
+        patients.unshift(savedObj);
+        localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
+        renderPatientList(searchInput.value);
+
+        const isBatch = document.getElementById('chk-batch-mode').checked;
+        if (isBatch) {
+          resetScanModalFields();
+          statusMsg.textContent = `✅ "${savedObj.nombre}" guardado. Lista para la siguiente ficha.`;
+          document.getElementById('scan-nombre').focus();
+        } else {
+          scanModal.style.display = 'none';
+          loadPatient(savedObj.id);
+        }
+        saveStatus.textContent = '✓ Ficha escaneada guardada';
+      } else {
+        alert('Error al guardar: ' + (result.message || 'Clave incorrecta'));
+      }
+    } catch (err) {
+      console.error(err);
+      alert('Error de conexión al subir las fotos.');
+    } finally {
+      btnSaveScan.disabled = false;
+    }
+  });
+
+  // ================= 9. PESTAÑAS, SINCRONIZACIÓN Y CRUD =================
   const tabBtns = document.querySelectorAll('.tab-btn');
   const tabPanels = document.querySelectorAll('.tab-panel');
 
@@ -457,7 +1041,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // ================= SINCRONIZACIÓN CON GOOGLE DRIVE =================
   async function loadFromDrive() {
     renderPatientList(searchInput.value);
     saveStatus.textContent = 'Sincronizando Drive...';
@@ -503,7 +1086,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function newPatientForm() {
     currentPatientId = null;
+    currentSessions = [];
+    renderSessionsList();
     scannedViewer.style.display = 'none';
+    duplicateBanner.style.display = 'none';
+    if (dniBadge) dniBadge.textContent = '';
+    if (phoneBadge) phoneBadge.textContent = '';
+    if (emailBadge) emailBadge.textContent = '';
+    if (birthDateInput) birthDateInput.value = '';
+    if (nextReviewInput) nextReviewInput.value = '';
+
     form.style.display = 'block';
     form.reset();
     delete fieldLopdNombre.dataset.edited;
@@ -534,6 +1126,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
+    // Validar DNI antes de guardar si está relleno
+    if (fieldLopdDni.value.trim()) {
+      const dniCheck = validateSpanishDNI(fieldLopdDni.value);
+      if (dniCheck.valid === false) {
+        if (!confirm(`Aviso: ${dniCheck.msg}. ¿Deseas guardar igualmente?`)) return;
+      }
+    }
+
     saveStatus.textContent = 'Guardando en Drive...';
 
     const contras = Array.from(document.querySelectorAll('input[name="contra"]:checked')).map(
@@ -545,10 +1145,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       id: currentPatientId || Date.now().toString(),
       nombre: nombreVal,
       fecha: fieldFecha.value,
+      birthDate: birthDateInput ? birthDateInput.value : '',
       edad: fieldEdad.value,
-      email: fieldEmail.value,
-      direccion: fieldDireccion.value,
-      telefono: fieldTelefono.value,
+      email: fieldEmail.value.trim(),
+      direccion: fieldDireccion.value.trim(),
+      telefono: fieldTelefono.value.trim(),
       motivo: fieldMotivo.value,
       anamnesis: fieldAnamnesis.value,
       diagnostico: fieldDiagnostico.value,
@@ -557,11 +1158,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       contraindicaciones: contras,
       contraOtroTexto: fieldContraOtroTexto.value,
       observaciones: fieldObservaciones.value,
+      nextReviewDate: nextReviewInput ? nextReviewInput.value : '',
+      sessions: currentSessions,
       bodyDrawingData: bodyPad.toDataURL(),
       bodyMarkers: bodyMarkers,
       lopdComunicaciones: lopdRadio ? lopdRadio.value : '',
       lopdNombre: fieldLopdNombre.value || nombreVal,
-      lopdDni: fieldLopdDni.value,
+      lopdDni: fieldLopdDni.value.trim().toUpperCase(),
       lopdLugar: fieldLopdLugar.value,
       lopdDia: fieldLopdDia.value,
       lopdMes: fieldLopdMes.value,
@@ -574,10 +1177,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const formData = new URLSearchParams();
       formData.append('payload', JSON.stringify({ key: accessKey, action: 'save', patient: patientData }));
 
-      const res = await fetch(GOOGLE_DRIVE_URL, {
-        method: 'POST',
-        body: formData
-      });
+      const res = await fetch(GOOGLE_DRIVE_URL, { method: 'POST', body: formData });
       const result = await res.json();
       if (result.status === 'ok') {
         const existingIndex = patients.findIndex((p) => p.id === patientData.id);
@@ -605,20 +1205,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!p) return;
 
     currentPatientId = p.id;
+    duplicateBanner.style.display = 'none';
 
-    // Si es una ficha escaneada en papel, mostrar las fotos en grande
     if (p.isScanned) {
       form.style.display = 'none';
       scannedViewer.style.display = 'block';
       scannedViewer.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e2e8f0;padding-bottom:12px;margin-bottom:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e2e8f0;padding-bottom:12px;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
           <div>
             <span style="background:#e0f2fe;color:#0369a1;padding:4px 10px;border-radius:99px;font-size:12px;font-weight:700;">📷 FICHA ESCANEADA EN PAPEL</span>
             <h2 style="margin:8px 0 4px;color:#0f172a;">${p.nombre}</h2>
-            <p style="margin:0;color:#64748b;font-size:14px;">Tel: ${p.telefono || 'No indicado'} · DNI: ${p.lopdDni || 'No indicado'} · Fecha archivo: ${p.fecha || ''}</p>
+            <p style="margin:0;color:#64748b;font-size:14px;">Tel: ${p.telefono || 'No indicado'} · DNI: ${p.lopdDni || 'No indicado'} · Archivo: ${p.fecha || ''}</p>
           </div>
-          <button type="button" id="btn-convert-digital" style="padding:8px 14px;background:#0f172a;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;">✏️ Editar datos digitales</button>
+          <button type="button" id="btn-convert-digital" class="no-print" style="padding:8px 14px;background:#0f172a;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;">✏️ Pasar a ficha digital</button>
         </div>
+        ${p.ocrText ? `<details style="margin-bottom:16px;background:#f8fafc;padding:10px;border-radius:8px;border:1px solid #e2e8f0;"><summary style="cursor:pointer;font-size:13px;font-weight:600;color:#334155;">📄 Texto detectado por OCR</summary><pre style="white-space:pre-wrap;font-size:12px;color:#475569;margin-top:8px;">${p.ocrText}</pre></details>` : ''}
         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:20px;">
           ${p.scanFrontUrl ? `<div><h4 style="margin:0 0 8px;color:#334155;">Cara 1 (Datos Clínicos)</h4><a href="${p.scanFrontUrl}" target="_blank"><img src="${p.scanFrontUrl}" style="width:100%;border-radius:8px;border:1px solid #cbd5e1;"></a></div>` : ''}
           ${p.scanBackUrl ? `<div><h4 style="margin:0 0 8px;color:#334155;">Cara 2 (LOPD y Firma)</h4><a href="${p.scanBackUrl}" target="_blank"><img src="${p.scanBackUrl}" style="width:100%;border-radius:8px;border:1px solid #cbd5e1;"></a></div>` : ''}
@@ -632,20 +1233,25 @@ document.addEventListener('DOMContentLoaded', async () => {
         fieldTelefono.value = p.telefono || '';
         fieldLopdDni.value = p.lopdDni || '';
         fieldLopdNombre.value = p.nombre || '';
+        if (p.ocrText) fieldObservaciones.value = 'Texto OCR:\n' + p.ocrText;
       });
       saveStatus.textContent = 'Ficha escaneada';
       renderPatientList(searchInput.value);
       return;
     }
 
-    // Si es ficha digital normal
     scannedViewer.style.display = 'none';
     form.style.display = 'block';
 
     fieldId.value = p.id;
     fieldNombre.value = p.nombre || '';
     fieldFecha.value = p.fecha || '';
-    fieldEdad.value = p.edad || '';
+    if (birthDateInput) {
+      birthDateInput.value = p.birthDate || '';
+      fieldEdad.value = p.birthDate ? calculateAgeFromBirthdate(p.birthDate) : (p.edad || '');
+    } else {
+      fieldEdad.value = p.edad || '';
+    }
     fieldEmail.value = p.email || '';
     fieldDireccion.value = p.direccion || '';
     fieldTelefono.value = p.telefono || '';
@@ -656,6 +1262,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     fieldPruebas.value = p.pruebas || '';
     fieldContraOtroTexto.value = p.contraOtroTexto || '';
     fieldObservaciones.value = p.observaciones || '';
+    if (nextReviewInput) nextReviewInput.value = p.nextReviewDate || '';
+
+    currentSessions = Array.isArray(p.sessions) ? [...p.sessions] : [];
+    renderSessionsList();
 
     document.querySelectorAll('input[name="contra"]').forEach((chk) => {
       chk.checked = (p.contraindicaciones || []).includes(chk.value);
@@ -676,6 +1286,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     fieldLopdMes.value = p.lopdMes || '';
     fieldLopdAnio.value = p.lopdAnio || '';
 
+    // Actualizar badges de validación al cargar
+    if (dniBadge) {
+      const rDni = validateSpanishDNI(fieldLopdDni.value);
+      dniBadge.textContent = rDni.msg;
+      dniBadge.style.color = rDni.valid ? '#16a34a' : '#dc2626';
+    }
+    if (phoneBadge) {
+      const rTel = formatAndValidatePhone(fieldTelefono.value);
+      phoneBadge.textContent = rTel.msg;
+      phoneBadge.style.color = rTel.valid ? '#16a34a' : '#dc2626';
+    }
+
     signaturePad.loadFromDataURL(p.signatureData || null);
 
     saveStatus.textContent = 'Ficha cargada';
@@ -695,10 +1317,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const formData = new URLSearchParams();
       formData.append('payload', JSON.stringify({ key: accessKey, action: 'delete', id: idToDelete }));
-      const res = await fetch(GOOGLE_DRIVE_URL, {
-        method: 'POST',
-        body: formData
-      });
+      const res = await fetch(GOOGLE_DRIVE_URL, { method: 'POST', body: formData });
       const result = await res.json();
 
       if (result.status === 'deleted') {
@@ -722,7 +1341,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       return (
         p.nombre.toLowerCase().includes(query) ||
         (p.telefono && p.telefono.toLowerCase().includes(query)) ||
-        (p.lopdDni && p.lopdDni.toLowerCase().includes(query))
+        (p.lopdDni && p.lopdDni.toLowerCase().includes(query)) ||
+        (p.ocrText && p.ocrText.toLowerCase().includes(query))
       );
     });
 
@@ -738,12 +1358,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
+    const todayStr = new Date().toISOString().slice(0, 10);
+
     filtered.forEach((p) => {
       const li = document.createElement('li');
       li.className = `patient-item ${p.id === currentPatientId ? 'active' : ''}`;
-      const badge = p.isScanned ? '📷 Papel escaneado' : (p.signatureData ? '✍️ Firmado' : 'Sin firma');
+      const badge = p.isScanned ? '📷 Papel' : (p.signatureData ? '✍️ Firmado' : 'Sin firma');
+      const reviewTag = (p.nextReviewDate && p.nextReviewDate <= todayStr)
+        ? '<span style="background:#fef3c7;color:#b45309;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:700;margin-left:4px;">📅 Revisión</span>'
+        : '';
+
       li.innerHTML = `
-        <div class="patient-item-name">${p.nombre}</div>
+        <div class="patient-item-name">${p.nombre} ${reviewTag}</div>
         <div class="patient-item-meta">
           <span>${p.telefono || 'Sin teléfono'}</span>
           <span>${badge}</span>
@@ -780,10 +1406,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           for (const p of patients) {
             const formData = new URLSearchParams();
             formData.append('payload', JSON.stringify({ key: accessKey, action: 'save', patient: p }));
-            await fetch(GOOGLE_DRIVE_URL, {
-              method: 'POST',
-              body: formData
-            });
+            await fetch(GOOGLE_DRIVE_URL, { method: 'POST', body: formData });
           }
           alert(`Se han subido ${patients.length} fichas a Google Drive.`);
         }
