@@ -1329,30 +1329,82 @@ async function saveCurrentPatient() {
       newPatientForm();
       return;
     }
-    if (!confirm('¿Seguro que deseas eliminar esta ficha de paciente?')) return;
 
-    saveStatus.textContent = 'Eliminando de Drive...';
+    const patientToDelete = patients.find((p) => p.id === currentPatientId);
+    const patientName = patientToDelete ? patientToDelete.nombre : 'este paciente';
     const idToDelete = currentPatientId;
 
-    try {
-      const formData = new URLSearchParams();
-      formData.append('payload', JSON.stringify({ key: accessKey, action: 'delete', id: idToDelete }));
-      const res = await fetch(GOOGLE_DRIVE_URL, { method: 'POST', body: formData });
-      const result = await res.json();
+    // Crear ventana modal de confirmación estricta
+    const modal = document.createElement('div');
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.8);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;';
+    modal.innerHTML = `
+      <div style="background:#fff;border-radius:14px;max-width:440px;width:100%;padding:24px;box-shadow:0 20px 25px -5px rgba(0,0,0,0.3);font-family:inherit;">
+        <h3 style="margin:0 0 10px;color:#dc2626;font-size:18px;">⚠️ Eliminar Ficha de Paciente</h3>
+        <p style="margin:0 0 14px;font-size:14px;color:#334155;line-height:1.5;">
+          Vas a borrar de forma permanente la ficha de <strong>${patientName}</strong> de la base de datos y de Google Drive.
+        </p>
+        <p style="margin:0 0 8px;font-size:13px;color:#475569;">
+          Para confirmar, escribe exactamente la palabra <strong style="color:#0f172a;background:#f1f5f9;padding:2px 6px;border-radius:4px;">ELIMINAR</strong> en el cuadro:
+        </p>
+        <input type="text" id="confirm-delete-input" placeholder="Escribe ELIMINAR aquí..." autocomplete="off" style="width:100%;padding:10px 12px;border:2px solid #cbd5e1;border-radius:8px;font-size:15px;margin-bottom:16px;text-transform:uppercase;">
+        <div style="display:flex;justify-content:flex-end;gap:10px;">
+          <button type="button" id="btn-cancel-del-modal" style="padding:10px 16px;background:#e2e8f0;color:#334155;border:none;border-radius:8px;font-weight:600;cursor:pointer;">Cancelar</button>
+          <button type="button" id="btn-exec-del-modal" disabled style="padding:10px 16px;background:#dc2626;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:not-allowed;opacity:0.45;">Eliminar Definitivamente</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
 
-      if (result.status === 'deleted') {
-        patients = patients.filter((p) => p.id !== idToDelete);
-        localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
-        newPatientForm();
-        saveStatus.textContent = '✓ Eliminado de Drive';
-      } else {
-        saveStatus.textContent = '🔒 Clave incorrecta';
-        alert('No tienes permiso para eliminar fichas.');
+    const inputConfirm = modal.querySelector('#confirm-delete-input');
+    const btnCancel = modal.querySelector('#btn-cancel-del-modal');
+    const btnExec = modal.querySelector('#btn-exec-del-modal');
+
+    inputConfirm.focus();
+
+    // Activar el botón rojo únicamente si escribe "ELIMINAR"
+    inputConfirm.addEventListener('input', () => {
+      const isMatch = inputConfirm.value.trim().toUpperCase() === 'ELIMINAR';
+      btnExec.disabled = !isMatch;
+      btnExec.style.opacity = isMatch ? '1' : '0.45';
+      btnExec.style.cursor = isMatch ? 'pointer' : 'not-allowed';
+      inputConfirm.style.borderColor = isMatch ? '#dc2626' : '#cbd5e1';
+    });
+
+    btnCancel.addEventListener('click', () => {
+      modal.remove();
+    });
+
+    btnExec.addEventListener('click', async () => {
+      if (inputConfirm.value.trim().toUpperCase() !== 'ELIMINAR') return;
+
+      btnExec.disabled = true;
+      btnExec.textContent = 'Eliminando...';
+      saveStatus.textContent = 'Eliminando de Drive...';
+
+      try {
+        const formData = new URLSearchParams();
+        formData.append('payload', JSON.stringify({ key: accessKey, action: 'delete', id: idToDelete }));
+        const res = await fetch(GOOGLE_DRIVE_URL, { method: 'POST', body: formData });
+        const result = await res.json();
+
+        if (result.status === 'deleted') {
+          patients = patients.filter((p) => p.id !== idToDelete);
+          localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(patients));
+          modal.remove();
+          newPatientForm();
+          saveStatus.textContent = '✓ Eliminado de Drive';
+        } else {
+          modal.remove();
+          saveStatus.textContent = '🔒 Clave incorrecta';
+          alert('No tienes permiso para eliminar fichas.');
+        }
+      } catch (err) {
+        console.error(err);
+        modal.remove();
+        saveStatus.textContent = '⚠️ Sin conexión con Drive';
+        alert('Error de conexión con Google Drive.');
       }
-    } catch (err) {
-      console.error(err);
-      saveStatus.textContent = '⚠️ Sin conexión con Drive';
-    }
+    });
   }
 
   function renderPatientList(filterText = '') {
